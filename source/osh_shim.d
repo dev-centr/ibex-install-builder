@@ -1,0 +1,230 @@
+/// OpenShellOrg CLI Shims (SH-3, SH-8, SH-9, SH-10) reference immutable static PE dispatcher.
+///
+/// Deploy this exact signed binary (hardlinked or copied) as `<shim-dir>/<command>.exe`
+/// alongside `<shim-dir>/<command>.shim.kdl`.
+/// It launches the real target directly via CreateProcessW so sibling DLLs resolve natively,
+/// preserves caller CWD / stdin / stdout / stderr / TTY / raw arguments, binds a Win32 Job Object
+/// for clean Ctrl+C / termination propagation, and exits with the child's exact exit code.
+module osh_shim;
+
+import std.file : exists, readText;
+import std.path : setExtension;
+import std.stdio : stderr;
+import std.string : strip, startsWith, lineSplitter;
+
+version (Windows)
+{
+    import core.sys.windows.windows;
+    import std.utf : toUTF16z, toUTF8;
+
+    private extern (Windows) BOOL ctrlHandler(DWORD ctrlType) nothrow @nogc
+    {
+        // Let the child console process handle CTRL_C_EVENT / CTRL_BREAK_EVENT directly;
+        // do not terminate the shim prematurely or print a batch prompt.
+        if (ctrlType == CTRL_C_EVENT || ctrlType == CTRL_BREAK_EVENT)
+            return TRUE;
+        return FALSE;
+    }
+
+    private string getSelfPath()
+    {
+        wchar[32768] buf;
+        DWORD len = GetModuleFileNameW(null, buf.ptr, cast(DWORD) buf.length);
+        if (len == 0)
+            return "";
+        return toUTF8(buf[0 .. len]);
+    }
+
+    private string extractRawTailArgs()
+    {
+        const(wchar)* raw = GetCommandLineW();
+        if (raw is null)
+            return "";
+        size_t n = 0;
+        while (raw[n] != 0)
+            n++;
+        string cmdLine = toUTF8(raw[0 .. n]);
+
+        // Skip argv[0] (either quoted "..." or unquoted up to whitespace)
+        size_t i = 0;
+        while (i < cmdLine.length && (cmdLine[i] == ' ' || cmdLine[i] == '\t'))
+            i++;
+        if (i < cmdLine.length && cmdLine[i] == '"')
+        {
+            i++;
+            while (i < cmdLine.length && cmdLine[i] != '"')
+                i++;
+            if (i < cmdLine.length && cmdLine[i] == '"')
+                i++;
+        }
+        else
+        {
+            while (i < cmdLine.length && cmdLine[i] != ' ' && cmdLine[i] != '\t')
+                i++;
+        }
+        while (i < cmdLine.length && (cmdLine[i] == ' ' || cmdLine[i] == '\t'))
+            i++;
+        return i < cmdLine.length ? cmdLine[i .. $] : "";
+    }
+}
+
+struct ShimTargetSpec
+{
+    string target;
+    string prefixArgs;
+}
+
+/// Minimal zero-dependency parser for the canonical KDL v1 `.shim.kdl` manifest.
+ShimTargetSpec parseShimKdl(string text) pure @safe
+{
+    ShimTargetSpec spec;
+    foreach (rawLine; text.lineSplitter)
+    {
+        string line = rawLine.strip();
+        if (line.length == 0 || line.startsWith("//") || line.startsWith("#"))
+            continue;
+        if (line.startsWith("target "))
+        {
+            spec.target = extractQuotedValue(line["target ".length .. $]);
+        }
+        else if (line.startsWith("args "))
+        {
+            spec.prefixArgs = extractQuotedValue(line["args ".length .. $]);
+        }
+    }
+    return spec;
+}
+
+private string extractQuotedValue(string raw) pure @safe
+{
+    string s = raw.strip();
+    if (s.length < 2 || s[0] != '"')
+        return s;
+    char[] outBuf;
+    bool esc = false;
+    for (size_t i = 1; i < s.length; i++)
+    {
+        char c = s[i];
+        if (esc)
+        {
+            if (c == 'n') outBuf ~= '\n';
+            else if (c == 't') outBuf ~= '\t';
+            else outBuf ~= c;
+            esc = false;
+        }
+        else if (c == '\\')
+        {
+            esc = true;
+        }
+        else if (c == '"')
+        {
+            break;
+        }
+        else
+        {
+            outBuf ~= c;
+        }
+    }
+    return outBuf.idup;
+}
+
+int main(string[] args)
+{
+    version (Windows)
+    {
+        string selfExe = getSelfPath();
+        if (selfExe.length == 0)
+        {
+            stderr.writeln("osh-shim: unable to determine shim executable path.");
+            return 127;
+        }
+
+        string manifestPath = setExtension(selfExe, ".shim.kdl");
+        if (!exists(manifestPath))
+        {
+            stderr.writeln("osh-shim: missing shim manifest: ", manifestPath);
+            return 127;
+        }
+
+        auto spec = parseShimKdl(readText(manifestPath));
+        if (spec.target.length == 0 || !exists(spec.target))
+        {
+            stderr.writeln("osh-shim: target executable not found: ", spec.target);
+            stderr.writeln("  manifest: ", manifestPath);
+            return 127;
+        }
+
+        string tail = extractRawTailArgs();
+        string fullCmd = `"` ~ spec.target ~ `"`;
+        if (spec.prefixArgs.length > 0)
+            fullCmd ~= " " ~ spec.prefixArgs;
+        if (tail.length > 0)
+            fullCmd ~= " " ~ tail;
+
+        auto cmdW = toUTF16z(fullCmd);
+        // CreateProcessW requires a mutable LPWSTR buffer
+        wchar[] mutCmd;
+        size_t wlen = 0;
+        while (cmdW[wlen] != 0) wlen++;
+        mutCmd = new wchar[wlen + 1];
+        mutCmd[0 .. wlen] = cmdW[0 .. wlen];
+        mutCmd[wlen] = 0;
+
+        SetConsoleCtrlHandler(&ctrlHandler, TRUE);
+
+        // Bind child to a Job Object so orphaned children never linger if shim is killed (SH-10).
+        enum DWORD OSH_JOB_LIMIT_KILL_ON_CLOSE = 0x00002000;
+        HANDLE job = CreateJobObjectW(null, null);
+        if (job !is null)
+        {
+            JOBOBJECT_EXTENDED_LIMIT_INFORMATION jeli;
+            jeli.BasicLimitInformation.LimitFlags = OSH_JOB_LIMIT_KILL_ON_CLOSE;
+            SetInformationJobObject(job, JOBOBJECTINFOCLASS.JobObjectExtendedLimitInformation, &jeli, jeli.sizeof);
+        }
+
+        STARTUPINFOW si;
+        si.cb = STARTUPINFOW.sizeof;
+        PROCESS_INFORMATION pi;
+
+        BOOL ok = CreateProcessW(
+            toUTF16z(spec.target),
+            mutCmd.ptr,
+            null,
+            null,
+            TRUE, // inherit stdin/stdout/stderr handles (SH-8)
+            0,
+            null, // inherit environment
+            null, // inherit caller working directory (SH-8)
+            &si,
+            &pi
+        );
+
+        if (!ok)
+        {
+            DWORD err = GetLastError();
+            if (job !is null) CloseHandle(job);
+            stderr.writeln("osh-shim: CreateProcessW failed (Win32 error ", err, ") for ", spec.target);
+            return 126;
+        }
+
+        if (job !is null)
+            AssignProcessToJobObject(job, pi.hProcess);
+
+        WaitForSingleObject(pi.hProcess, INFINITE);
+
+        DWORD exitCode = 1;
+        GetExitCodeProcess(pi.hProcess, &exitCode);
+
+        CloseHandle(pi.hThread);
+        CloseHandle(pi.hProcess);
+        if (job !is null) CloseHandle(job);
+
+        return cast(int) exitCode;
+    }
+    else
+    {
+        import std.process : spawnProcess, wait;
+        stderr.writeln("osh-shim: on Unix, use atomic symlinks per OpenShellOrg SH-4.");
+        return 2;
+    }
+}

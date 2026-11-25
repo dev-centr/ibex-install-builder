@@ -1,5 +1,6 @@
 ﻿import easyinstaller.debugdump;
 import easyinstaller.inplace_path;
+import easyinstaller.shim_registry;
 import easyinstaller.plugin;
 import easyinstaller.project;
 import easyinstaller.ci_profile;
@@ -45,6 +46,8 @@ int main(string[] args)
             return 0;
         case "inplace-path":
             return cmdInplace(args[2 .. $]);
+        case "shim":
+            return cmdShim(args[2 .. $]);
         case "new-project":
             return cmdNewProject(args[2 .. $]);
         case "emit-ci":
@@ -78,6 +81,11 @@ int usage()
     writeln(aboutLine());
     writeln(`
 Usage:
+  ibex shim add <cmd> <target-exe> [--owner=<id>] [--package=<id>] [--version=<ver>] [--dir=<shim-dir>] [--stub=<osh-shim.exe>] [--force] [--no-path]
+  ibex shim remove <cmd> [--owner=<id>] [--dir=<shim-dir>] [--force]
+  ibex shim list [--dir=<shim-dir>]
+  ibex shim verify [--dir=<shim-dir>] [--strict]
+  ibex shim emit-template <inno|nsis|wix|pwsh> [--cmd=<name>] [--package=<id>]
   ibex inplace-path add|remove|list [dir]
   ibex new-project <dir> [--plugin=<id>] [--intent=package|ci-pipeline] [--runner=<id>]
   ibex emit-ci [dir] [--runner=<id>] [--plugin=<id>]
@@ -127,6 +135,102 @@ int cmdInplace(string[] args)
         return 1;
     }
     return 0;
+}
+
+int cmdShim(string[] args)
+{
+    if (!args.length)
+    {
+        stderr.writeln("shim requires add|remove|list|verify|emit-template");
+        return 2;
+    }
+    auto sub = args[0].toLower;
+    string owner = "ibex";
+    string pkg = "";
+    string pkgVer = "0.0.0";
+    string dirOverride = "";
+    string stubOverride = "";
+    string cmdFlag = "mytool";
+    bool force = false;
+    bool strict = false;
+    bool noPath = false;
+    string[] pos;
+
+    foreach (a; args[1 .. $])
+    {
+        if (a.startsWith("--owner=")) owner = a["--owner=".length .. $];
+        else if (a.startsWith("--package=")) pkg = a["--package=".length .. $];
+        else if (a.startsWith("--version=")) pkgVer = a["--version=".length .. $];
+        else if (a.startsWith("--dir=")) dirOverride = a["--dir=".length .. $];
+        else if (a.startsWith("--stub=")) stubOverride = a["--stub=".length .. $];
+        else if (a.startsWith("--cmd=")) cmdFlag = a["--cmd=".length .. $];
+        else if (a == "--force" || a == "-force") force = true;
+        else if (a == "--strict" || a == "-strict") strict = true;
+        else if (a == "--no-path") noPath = true;
+        else pos ~= a;
+    }
+
+    if (sub == "list")
+    {
+        auto recs = listShims(dirOverride);
+        if (!recs.length)
+        {
+            writeln("No SH-n shims registered in ", canonicalUserShimDir(dirOverride));
+            return 0;
+        }
+        foreach (r; recs)
+        {
+            writeln(r.command, " -> ", r.target, "  [owner=", r.owner, " pkg=", r.pkg, " v", r.pkgVersion, "]");
+        }
+        return 0;
+    }
+    if (sub == "verify")
+    {
+        auto checks = verifyShims(dirOverride, strict);
+        size_t failed = 0;
+        foreach (c; checks)
+        {
+            writeln(c.passed ? "[PASS] " : "[FAIL] ", c.ruleId, "  ", c.subject, " — ", c.detail);
+            if (!c.passed) failed++;
+        }
+        writeln(failed == 0
+            ? "SH-n conformance check passed."
+            : "SH-n conformance check failed.");
+        return failed == 0 ? 0 : 1;
+    }
+    if (sub == "emit-template")
+    {
+        if (!pos.length)
+        {
+            stderr.writeln("emit-template requires <inno|nsis|wix|pwsh>");
+            return 2;
+        }
+        writeln(emitShimTemplate(pos[0], cmdFlag, pkg.length ? pkg : "Org." ~ cmdFlag));
+        return 0;
+    }
+    if (sub == "add")
+    {
+        if (pos.length < 2)
+        {
+            stderr.writeln("shim add requires <command> <target-exe>");
+            return 2;
+        }
+        writeln(registerShim(pos[0], pos[1], owner, pkg, pkgVer, dirOverride, stubOverride, force, !noPath));
+        return 0;
+    }
+    if (sub == "remove")
+    {
+        if (!pos.length)
+        {
+            stderr.writeln("shim remove requires <command>");
+            return 2;
+        }
+        writeln(unregisterShim(pos[0], owner, dirOverride, force));
+        return 0;
+    }
+
+    stderr.writeln("unknown shim subcommand: ", sub);
+    return 2;
 }
 
 int cmdNewProject(string[] args)

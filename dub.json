@@ -13,12 +13,20 @@
 		{
 			"name": "application",
 			"targetType": "executable",
-			"mainSourceFile": "source/app.d"
+			"mainSourceFile": "source/app.d",
+			"excludedSourceFiles": ["source/osh_shim.d"]
 		},
 		{
 			"name": "library",
 			"targetType": "library",
-			"excludedSourceFiles": ["source/app.d"]
+			"excludedSourceFiles": ["source/app.d", "source/osh_shim.d"]
+		},
+		{
+			"name": "osh-shim",
+			"targetType": "executable",
+			"targetName": "osh-shim",
+			"mainSourceFile": "source/osh_shim.d",
+			"excludedSourceFiles": ["source/app.d", "source/easyinstaller/*", "plugins/*", "plugins/*/*", "plugins/*/*/*"]
 		}
 	]
 }
