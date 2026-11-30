@@ -2,8 +2,8 @@ module easyinstaller.plugins.appimage;
 
 import easyinstaller.plugin;
 import easyinstaller.project : InstallerProject, extra;
-import std.file : exists, mkdirRecurse, write;
-import std.path : buildPath;
+import std.file : copy, exists, isFile, mkdirRecurse, write;
+import std.path : baseName, buildPath;
 
 final class AppImagePlugin : InstallerPlugin
 {
@@ -33,15 +33,29 @@ final class AppImagePlugin : InstallerPlugin
         if (!exists(outDir))
             mkdirRecurse(outDir);
         auto dir = buildPath(outDir, project.name ~ ".AppDir");
-        mkdirRecurse(buildPath(dir, "usr", "bin"));
+        auto usrBin = buildPath(dir, "usr", "bin");
+        mkdirRecurse(usrBin);
+        auto binName = project.exe.length ? baseName(project.exe) : project.name;
+        if (project.exe.length)
+        {
+            auto srcExe = buildPath(project.rootDir, project.exe);
+            if (exists(srcExe) && isFile(srcExe))
+                copy(srcExe, buildPath(usrBin, binName));
+        }
         auto categories = extra(project, "categories", "Utility;");
-        write(buildPath(dir, "AppRun"), "#!/bin/sh\nexec \"$(dirname \"$0\")/usr/bin/"
-            ~ project.name ~ "\" \"$@\"\n");
+        auto appRun = buildPath(dir, "AppRun");
+        write(appRun, "#!/bin/sh\nexec \"$(dirname \"$0\")/usr/bin/"
+            ~ binName ~ "\" \"$@\"\n");
+        version (Posix)
+        {
+            import core.sys.posix.sys.stat : chmod;
+            import std.string : toStringz;
+            chmod(toStringz(appRun), octal!755);
+        }
         write(buildPath(dir, project.name ~ ".desktop"),
-            "[Desktop Entry]\nName=" ~ project.name ~ "\nExec=" ~ project.name
+            "[Desktop Entry]\nName=" ~ project.name ~ "\nExec=" ~ binName
             ~ "\nType=Application\nCategories=" ~ categories ~ "\n");
-        return "Wrote AppDir skeleton at " ~ dir
-            ~ "\nCopy your binaries into usr/bin then build.";
+        return "Wrote AppDir skeleton at " ~ dir;
     }
 
     string build(const ref InstallerProject project, string outDir)
@@ -49,15 +63,20 @@ final class AppImagePlugin : InstallerPlugin
         auto msg = emitSources(project, outDir);
         auto tool = detectTool();
         if (!tool.length)
-            return msg ~ "\nappimagetool not found — " ~ guiDetectHint();
+            throw new Exception(msg ~ "\nappimagetool not found — " ~ guiDetectHint());
         auto dir = buildPath(outDir, project.name ~ ".AppDir");
         auto outFile = buildPath(outDir, project.name ~ "-" ~ project.version_ ~ ".AppImage");
         import std.process : executeShell;
         auto r = executeShell(`"` ~ tool ~ `" "` ~ dir ~ `" "` ~ outFile ~ `"`);
         if (r.status != 0)
-            return msg ~ "\nappimagetool failed:\n" ~ r.output;
+            throw new Exception(msg ~ "\nappimagetool failed:\n" ~ r.output);
         return msg ~ "\n" ~ r.output;
     }
+}
+
+version (Posix)
+{
+    import std.conv : octal;
 }
 
 shared static this()

@@ -1,18 +1,40 @@
 module easyinstaller.plugins.nsis;
 
 import easyinstaller.plugin;
-import easyinstaller.project : InstallerProject, extra;
-import std.file : exists, mkdirRecurse, write;
+import easyinstaller.project : InstallerProject, effectiveShims, extra, useLegacyRawPath;
+import easyinstaller.shim_registry : stageOshShimAssets;
+import std.algorithm : canFind;
+import std.array : appender;
+import std.file : exists, isDir, mkdirRecurse, write;
+import std.format : formattedWrite;
 import std.path : buildPath, dirName;
 import std.process : executeShell;
+import std.string : replace, toLower;
 
 final class NsisPlugin : InstallerPlugin
 {
     string id() { return "nsis"; }
     string displayName() { return "NSIS"; }
     string[] targets() { return ["windows"]; }
-    bool canBuild() { return which("makensis").length > 0; }
-    string detectTool() { return which("makensis"); }
+    bool canBuild() { return detectTool().length > 0; }
+
+    string detectTool()
+    {
+        auto w = which("makensis");
+        if (w.length)
+            return w;
+        version (Windows)
+        {
+            foreach (c; [
+                `C:\Program Files (x86)\NSIS\makensis.exe`,
+                `C:\Program Files\NSIS\makensis.exe`,
+            ])
+                if (exists(c))
+                    return c;
+        }
+        return "";
+    }
+
     string guiName() { return "NSIS / HM NIS Edit"; }
     string guiInstallUrl() { return "https://nsis.sourceforge.io/Download"; }
     string guiDetectHint() { return "Install NSIS so makensis is on PATH"; }
@@ -20,8 +42,8 @@ final class NsisPlugin : InstallerPlugin
     ExtraField[] extrasSchema()
     {
         return [
-            ExtraField("installDir", "string", `$PROGRAMFILES\\${PRODUCT_NAME}`, "NSIS InstallDir"),
-            ExtraField("requestExecutionLevel", "string", "user", "user or admin"),
+            ExtraField("installDir", "string", "", `NSIS InstallDir (default: $LOCALAPPDATA\${PRODUCT_NAME} for user, $PROGRAMFILES64\${PRODUCT_NAME} for admin)`),
+            ExtraField("requestExecutionLevel", "string", "", "user (default for user scope) or admin (default for machine scope)"),
             ExtraField("outFile", "string", "", "OutFile name (default: <name>-setup.exe)"),
         ];
     }
@@ -56,24 +78,100 @@ final class NsisPlugin : InstallerPlugin
             mkdirRecurse(outDir);
         auto nsi = buildPath(outDir, project.name ~ ".nsi");
         auto outFile = extra(project, "outFile", project.name ~ "-setup.exe");
-        auto installDir = extra(project, "installDir", `$PROGRAMFILES\\${PRODUCT_NAME}`);
-        auto execLevel = extra(project, "requestExecutionLevel", "user");
-        auto script = `!define PRODUCT_NAME "` ~ project.name ~ `"
-!define PRODUCT_VERSION "` ~ project.version_ ~ `"
-!define PRODUCT_PUBLISHER "` ~ project.publisher ~ `"
-Name "${PRODUCT_NAME}"
-OutFile "` ~ outFile ~ `"
-InstallDir "` ~ installDir ~ `"
-RequestExecutionLevel ` ~ execLevel ~ `
-Page directory
-Page instfiles
-Section "Install"
-  SetOutPath "$INSTDIR"
-  File /r "..\\*.*"
-` ~ (project.addToPath ? `  EnVar::AddValue "PATH" "$INSTDIR"
-` : "") ~ `SectionEnd
-`;
-        write(nsi, script);
+        auto isMachine = project.shimScope.toLower == "machine";
+        auto execLevel = extra(project, "requestExecutionLevel", isMachine ? "admin" : "user");
+        auto defaultInstallDir = (execLevel.toLower == "admin")
+            ? `$PROGRAMFILES64\${PRODUCT_NAME}`
+            : `$LOCALAPPDATA\${PRODUCT_NAME}`;
+        auto installDir = extra(project, "installDir", defaultInstallDir);
+        auto shims = effectiveShims(project);
+        auto legacyPath = useLegacyRawPath(project);
+        auto scopeArg = isMachine ? "Machine" : "User";
+
+        if (shims.length > 0)
+        {
+            stageOshShimAssets(outDir, shims[0].command, project.id);
+        }
+
+        auto sb = appender!string();
+        sb.formattedWrite("!define PRODUCT_NAME \"%s\"\n", project.name);
+        sb.formattedWrite("!define PRODUCT_VERSION \"%s\"\n", project.version_);
+        sb.formattedWrite("!define PRODUCT_PUBLISHER \"%s\"\n", project.publisher);
+        sb.formattedWrite("Name \"${PRODUCT_NAME}\"\n");
+        sb.formattedWrite("OutFile \"%s\"\n", outFile);
+        sb.formattedWrite("InstallDir \"%s\"\n", installDir);
+        sb.formattedWrite("RequestExecutionLevel %s\n", execLevel);
+        sb.formattedWrite("Page directory\n");
+        sb.formattedWrite("Page instfiles\n");
+        sb.formattedWrite("UninstPage confirm\n");
+        sb.formattedWrite("UninstPage instfiles\n\n");
+
+        sb.formattedWrite("Section \"Install\"\n");
+        sb.formattedWrite("  SetOutPath \"$INSTDIR\"\n");
+        if (project.files.canFind("*"))
+        {
+            sb.formattedWrite("  File /r /x dist /x .git /x installer.kdl /x ci-runner.sdl \"..\\*.*\"\n");
+        }
+        else
+        {
+            foreach (f; project.files)
+            {
+                auto relWin = f.replace("/", `\`);
+                auto absCheck = buildPath(project.rootDir, f);
+                if (exists(absCheck) && isDir(absCheck))
+                {
+                    sb.formattedWrite("  SetOutPath \"$INSTDIR\\%s\"\n", relWin);
+                    sb.formattedWrite("  File /r \"..\\%s\\*.*\"\n", relWin);
+                }
+                else
+                {
+                    auto subDir = dirName(relWin);
+                    if (subDir.length && subDir != ".")
+                        sb.formattedWrite("  SetOutPath \"$INSTDIR\\%s\"\n", subDir);
+                    else
+                        sb.formattedWrite("  SetOutPath \"$INSTDIR\"\n");
+                    sb.formattedWrite("  File \"..\\%s\"\n", relWin);
+                }
+            }
+            sb.formattedWrite("  SetOutPath \"$INSTDIR\"\n");
+        }
+
+        if (shims.length > 0)
+        {
+            sb.formattedWrite("  ; OpenShellOrg CLI Shims (SH-n): immutable dispatcher + registrar\n");
+            sb.formattedWrite("  File \"osh-shim.exe\"\n");
+            sb.formattedWrite("  File \"register-osh-shim.ps1\"\n");
+            foreach (s; shims)
+            {
+                auto targetWin = s.target.replace("/", `\`);
+                sb.formattedWrite(
+                    "  ExecWait '\"$SYSDIR\\WindowsPowerShell\\v1.0\\powershell.exe\" -NoProfile -ExecutionPolicy Bypass -File \"$INSTDIR\\register-osh-shim.ps1\" -Action Register -Command \"%s\" -TargetExe \"$INSTDIR\\%s\" -StubExe \"$INSTDIR\\osh-shim.exe\" -Owner \"ibex\" -Package \"%s\" -PackageVersion \"${PRODUCT_VERSION}\" -Scope %s'\n",
+                    s.command, targetWin, project.id, scopeArg
+                );
+            }
+        }
+        else if (legacyPath)
+        {
+            // Explicit SH-15 legacy escape hatch (path-mode "legacy-path") without third-party EnVar plugin.
+            sb.formattedWrite("  ; Legacy PATH append (path-mode=legacy-path)\n");
+            sb.formattedWrite("  ExecWait '\"$SYSDIR\\WindowsPowerShell\\v1.0\\powershell.exe\" -NoProfile -ExecutionPolicy Bypass -Command \"$k=[Microsoft.Win32.Registry]::CurrentUser.OpenSubKey(''Environment'',$true); $t=$k.GetValueKind(''Path''); $v=[string]$k.GetValue(''Path'','''',[Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames); if (($v -split '';'') -notcontains ''$INSTDIR'') { $k.SetValue(''Path'', ($v.TrimEnd('';'')+'';$INSTDIR''), $t) }; $k.Close()\"'\n");
+        }
+
+        sb.formattedWrite("  WriteUninstaller \"$INSTDIR\\uninstall.exe\"\n");
+        sb.formattedWrite("SectionEnd\n\n");
+
+        sb.formattedWrite("Section \"Uninstall\"\n");
+        foreach (s; shims)
+        {
+            sb.formattedWrite(
+                "  ExecWait '\"$SYSDIR\\WindowsPowerShell\\v1.0\\powershell.exe\" -NoProfile -ExecutionPolicy Bypass -File \"$INSTDIR\\register-osh-shim.ps1\" -Action Unregister -Command \"%s\" -Owner \"ibex\" -Scope %s'\n",
+                s.command, scopeArg
+            );
+        }
+        sb.formattedWrite("  RMDir /r \"$INSTDIR\"\n");
+        sb.formattedWrite("SectionEnd\n");
+
+        write(nsi, sb.data);
         return "Wrote " ~ nsi;
     }
 
@@ -82,16 +180,52 @@ Section "Install"
         auto msg = emitSources(project, outDir);
         auto tool = detectTool();
         if (!tool.length)
-            return msg ~ "\nmakensis not found — run: ibex plugins install-tool nsis";
+            throw new Exception(msg ~ "\nmakensis not found — run: ibex plugins install-tool nsis");
         auto nsi = buildPath(outDir, project.name ~ ".nsi");
         auto r = executeShell(`"` ~ tool ~ `" "` ~ nsi ~ `"`);
         if (r.status != 0)
-            return msg ~ "\nmakensis failed:\n" ~ r.output;
+            throw new Exception(msg ~ "\nmakensis failed (exit " ~ toStr(r.status) ~ "):\n" ~ r.output);
         return msg ~ "\n" ~ r.output;
     }
+}
+
+private string toStr(int n)
+{
+    import std.conv : to;
+    return to!string(n);
 }
 
 shared static this()
 {
     registerBuiltin(new NsisPlugin());
+}
+
+unittest
+{
+    import std.file : readText, rmdirRecurse, tempDir;
+    auto tmp = buildPath(tempDir(), "ibex-nsis-test");
+    if (exists(tmp)) rmdirRecurse(tmp);
+    mkdirRecurse(tmp);
+    scope (exit) if (exists(tmp)) rmdirRecurse(tmp);
+
+    InstallerProject p;
+    p.rootDir = tmp;
+    p.name = "SampleTool";
+    p.id = "org.devcentr.sample";
+    p.version_ = "1.2.3";
+    p.publisher = "DevCentr";
+    p.exe = "sample.exe";
+    p.addToPath = true;
+    p.files = ["sample.exe"];
+
+    auto plug = new NsisPlugin();
+    auto outDir = buildPath(tmp, "dist");
+    plug.emitSources(p, outDir);
+    auto nsiText = readText(buildPath(outDir, "SampleTool.nsi"));
+    assert(!nsiText.canFind(`$PROGRAMFILES\\`));
+    assert(!nsiText.canFind(`..\\`));
+    assert(nsiText.canFind(`$LOCALAPPDATA\${PRODUCT_NAME}`));
+    assert(nsiText.canFind("register-osh-shim.ps1"));
+    assert(nsiText.canFind(`Section "Uninstall"`));
+    assert(!nsiText.canFind("EnVar::AddValue"));
 }

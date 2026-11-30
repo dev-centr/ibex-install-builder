@@ -81,10 +81,10 @@ int usage()
     writeln(aboutLine());
     writeln(`
 Usage:
-  ibex shim add <cmd> <target-exe> [--owner=<id>] [--package=<id>] [--version=<ver>] [--dir=<shim-dir>] [--stub=<osh-shim.exe>] [--force] [--no-path]
-  ibex shim remove <cmd> [--owner=<id>] [--dir=<shim-dir>] [--force]
-  ibex shim list [--dir=<shim-dir>]
-  ibex shim verify [--dir=<shim-dir>] [--strict]
+  ibex shim add <cmd> <target-exe> [--owner=<id>] [--package=<id>] [--version=<ver>] [--scope=user|machine] [--dir=<shim-dir>] [--stub=<osh-shim.exe>] [--force] [--no-path]
+  ibex shim remove <cmd> [--owner=<id>] [--scope=user|machine] [--dir=<shim-dir>] [--force]
+  ibex shim list [--scope=user|machine] [--dir=<shim-dir>]
+  ibex shim verify [--scope=user|machine] [--dir=<shim-dir>] [--strict]
   ibex shim emit-template <inno|nsis|wix|pwsh> [--cmd=<name>] [--package=<id>]
   ibex inplace-path add|remove|list [dir]
   ibex new-project <dir> [--plugin=<id>] [--intent=package|ci-pipeline] [--runner=<id>]
@@ -151,6 +151,7 @@ int cmdShim(string[] args)
     string dirOverride = "";
     string stubOverride = "";
     string cmdFlag = "mytool";
+    ShimScope shimScope = ShimScope.user;
     bool force = false;
     bool strict = false;
     bool noPath = false;
@@ -164,6 +165,7 @@ int cmdShim(string[] args)
         else if (a.startsWith("--dir=")) dirOverride = a["--dir=".length .. $];
         else if (a.startsWith("--stub=")) stubOverride = a["--stub=".length .. $];
         else if (a.startsWith("--cmd=")) cmdFlag = a["--cmd=".length .. $];
+        else if (a.startsWith("--scope=")) shimScope = parseShimScope(a["--scope=".length .. $]);
         else if (a == "--force" || a == "-force") force = true;
         else if (a == "--strict" || a == "-strict") strict = true;
         else if (a == "--no-path") noPath = true;
@@ -172,10 +174,10 @@ int cmdShim(string[] args)
 
     if (sub == "list")
     {
-        auto recs = listShims(dirOverride);
+        auto recs = listShims(dirOverride, shimScope);
         if (!recs.length)
         {
-            writeln("No SH-n shims registered in ", canonicalUserShimDir(dirOverride));
+            writeln("No SH-n shims registered in ", canonicalShimDir(shimScope, dirOverride));
             return 0;
         }
         foreach (r; recs)
@@ -186,7 +188,7 @@ int cmdShim(string[] args)
     }
     if (sub == "verify")
     {
-        auto checks = verifyShims(dirOverride, strict);
+        auto checks = verifyShims(dirOverride, strict, shimScope);
         size_t failed = 0;
         foreach (c; checks)
         {
@@ -215,7 +217,7 @@ int cmdShim(string[] args)
             stderr.writeln("shim add requires <command> <target-exe>");
             return 2;
         }
-        writeln(registerShim(pos[0], pos[1], owner, pkg, pkgVer, dirOverride, stubOverride, force, !noPath));
+        writeln(registerShim(pos[0], pos[1], owner, pkg, pkgVer, dirOverride, stubOverride, force, !noPath, shimScope));
         return 0;
     }
     if (sub == "remove")
@@ -225,7 +227,7 @@ int cmdShim(string[] args)
             stderr.writeln("shim remove requires <command>");
             return 2;
         }
-        writeln(unregisterShim(pos[0], owner, dirOverride, force));
+        writeln(unregisterShim(pos[0], owner, dirOverride, force, shimScope));
         return 0;
     }
 

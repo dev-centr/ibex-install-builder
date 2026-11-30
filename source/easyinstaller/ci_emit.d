@@ -95,8 +95,9 @@ private string downloadIbexPwsh(const ref CiRunnerProfile p)
 {
     auto ver = p.ibex;
     auto tag = ver == "latest" ? "latest/download" : ("download/v" ~ ver);
-    return format!`$url = "https://github.com/dev-centr/ibex-install-builder/releases/%s/ibex-windows-amd64.exe"
-Invoke-WebRequest -Uri $url -OutFile ibex.exe
+    return format!`$base = "https://github.com/dev-centr/ibex-install-builder/releases/%s"
+Invoke-WebRequest -Uri "$base/ibex-windows-amd64.exe" -OutFile ibex.exe
+try { Invoke-WebRequest -Uri "$base/osh-shim-windows-amd64.exe" -OutFile osh-shim.exe } catch { Write-Warning "osh-shim-windows-amd64.exe not found in release; build locally or pass OSH_SHIM_STUB." }
 `(tag);
 }
 

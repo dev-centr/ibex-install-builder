@@ -4,11 +4,12 @@
 /// alongside `<shim-dir>/<command>.shim.kdl`.
 /// It launches the real target directly via CreateProcessW so sibling DLLs resolve natively,
 /// preserves caller CWD / stdin / stdout / stderr / TTY / raw arguments, binds a Win32 Job Object
-/// for clean Ctrl+C / termination propagation, and exits with the child's exact exit code.
+/// (via CREATE_SUSPENDED + AssignProcessToJobObject + ResumeThread) for clean Ctrl+C / termination
+/// propagation, and exits with the child's exact exit code.
 module osh_shim;
 
 import std.file : exists, readText;
-import std.path : setExtension;
+import std.path : dirName, setExtension;
 import std.stdio : stderr;
 import std.string : strip, startsWith, lineSplitter;
 
@@ -72,6 +73,7 @@ struct ShimTargetSpec
 {
     string target;
     string prefixArgs;
+    string workingDir = "inherit";
 }
 
 /// Minimal zero-dependency parser for the canonical KDL v1 `.shim.kdl` manifest.
@@ -89,7 +91,11 @@ ShimTargetSpec parseShimKdl(string text) pure @safe
         }
         else if (line.startsWith("args "))
         {
-            spec.prefixArgs = extractQuotedValue(line["args ".length .. $]);
+            spec.prefixArgs = extractArgsValues(line["args ".length .. $]);
+        }
+        else if (line.startsWith("working-dir "))
+        {
+            spec.workingDir = extractQuotedValue(line["working-dir ".length .. $]);
         }
     }
     return spec;
@@ -108,6 +114,7 @@ private string extractQuotedValue(string raw) pure @safe
         if (esc)
         {
             if (c == 'n') outBuf ~= '\n';
+            else if (c == 'r') outBuf ~= '\r';
             else if (c == 't') outBuf ~= '\t';
             else outBuf ~= c;
             esc = false;
@@ -128,6 +135,82 @@ private string extractQuotedValue(string raw) pure @safe
     return outBuf.idup;
 }
 
+/// Extract one or more KDL string arguments from `args "--a" "--b"` into a Windows command fragment.
+private string extractArgsValues(string raw) pure @safe
+{
+    string s = raw.strip();
+    if (s.length == 0)
+        return "";
+    if (s[0] != '"')
+        return s;
+
+    string[] items;
+    size_t i = 0;
+    while (i < s.length)
+    {
+        while (i < s.length && (s[i] == ' ' || s[i] == '\t'))
+            i++;
+        if (i >= s.length)
+            break;
+        if (s[i] == '"')
+        {
+            i++;
+            char[] buf;
+            bool esc = false;
+            while (i < s.length)
+            {
+                char c = s[i++];
+                if (esc)
+                {
+                    if (c == 'n') buf ~= '\n';
+                    else if (c == 'r') buf ~= '\r';
+                    else if (c == 't') buf ~= '\t';
+                    else buf ~= c;
+                    esc = false;
+                }
+                else if (c == '\\')
+                    esc = true;
+                else if (c == '"')
+                    break;
+                else
+                    buf ~= c;
+            }
+            items ~= buf.idup;
+        }
+        else
+        {
+            size_t start = i;
+            while (i < s.length && s[i] != ' ' && s[i] != '\t')
+                i++;
+            items ~= s[start .. i];
+        }
+    }
+    if (items.length == 1)
+        return items[0];
+    char[] joined;
+    foreach (idx, it; items)
+    {
+        if (idx > 0)
+            joined ~= ' ';
+        bool needQuote = false;
+        foreach (c; it)
+            if (c == ' ' || c == '\t' || c == '"') { needQuote = true; break; }
+        if (needQuote)
+        {
+            joined ~= '"';
+            foreach (c; it)
+            {
+                if (c == '"') joined ~= `\"`;
+                else joined ~= c;
+            }
+            joined ~= '"';
+        }
+        else
+            joined ~= it;
+    }
+    return joined.idup;
+}
+
 int main(string[] args)
 {
     version (Windows)
@@ -146,7 +229,17 @@ int main(string[] args)
             return 127;
         }
 
-        auto spec = parseShimKdl(readText(manifestPath));
+        ShimTargetSpec spec;
+        try
+        {
+            spec = parseShimKdl(readText(manifestPath));
+        }
+        catch (Exception e)
+        {
+            stderr.writeln("osh-shim: failed to read shim manifest ", manifestPath, ": ", e.msg);
+            return 127;
+        }
+
         if (spec.target.length == 0 || !exists(spec.target))
         {
             stderr.writeln("osh-shim: target executable not found: ", spec.target);
@@ -170,6 +263,15 @@ int main(string[] args)
         mutCmd[0 .. wlen] = cmdW[0 .. wlen];
         mutCmd[wlen] = 0;
 
+        // Resolve working-dir semantics (SH-8: default "inherit")
+        const(wchar)* cwdPtr = null;
+        if (spec.workingDir.length > 0 && spec.workingDir != "inherit")
+        {
+            string resolvedCwd = (spec.workingDir == "target") ? dirName(spec.target) : spec.workingDir;
+            if (resolvedCwd.length > 0)
+                cwdPtr = toUTF16z(resolvedCwd);
+        }
+
         SetConsoleCtrlHandler(&ctrlHandler, TRUE);
 
         // Bind child to a Job Object so orphaned children never linger if shim is killed (SH-10).
@@ -186,15 +288,16 @@ int main(string[] args)
         si.cb = STARTUPINFOW.sizeof;
         PROCESS_INFORMATION pi;
 
+        // Launch CREATE_SUSPENDED so the child is assigned to the Job Object before running any code.
         BOOL ok = CreateProcessW(
             toUTF16z(spec.target),
             mutCmd.ptr,
             null,
             null,
             TRUE, // inherit stdin/stdout/stderr handles (SH-8)
-            0,
+            CREATE_SUSPENDED,
             null, // inherit environment
-            null, // inherit caller working directory (SH-8)
+            cwdPtr, // inherit caller working directory unless manifest overrides (SH-8)
             &si,
             &pi
         );
@@ -210,6 +313,7 @@ int main(string[] args)
         if (job !is null)
             AssignProcessToJobObject(job, pi.hProcess);
 
+        ResumeThread(pi.hThread);
         WaitForSingleObject(pi.hProcess, INFINITE);
 
         DWORD exitCode = 1;
@@ -223,7 +327,6 @@ int main(string[] args)
     }
     else
     {
-        import std.process : spawnProcess, wait;
         stderr.writeln("osh-shim: on Unix, use atomic symlinks per OpenShellOrg SH-4.");
         return 2;
     }

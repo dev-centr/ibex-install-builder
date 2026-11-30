@@ -1,12 +1,15 @@
 module easyinstaller.plugins.portable_zip;
 
 import easyinstaller.plugin;
-import easyinstaller.project : InstallerProject;
-import std.file : exists, mkdirRecurse, dirEntries, SpanMode, read, write, isDir, isFile;
-import std.path : buildPath, baseName, relativePath, absolutePath;
-import std.zip;
+import easyinstaller.project : CliShimSpec, InstallerProject, effectiveShims;
+import easyinstaller.shim_registry : emitRegisterOshShimPs1, findDispatcherStub;
 import std.algorithm : canFind, endsWith;
-import std.string : startsWith;
+import std.array : appender, replace;
+import std.file : exists, mkdirRecurse, dirEntries, SpanMode, read, write, isDir, isFile;
+import std.format : formattedWrite;
+import std.path : buildPath, baseName, relativePath;
+import std.string : startsWith, toLower;
+import std.zip;
 
 final class PortableZipPlugin : InstallerPlugin
 {
@@ -41,18 +44,24 @@ final class PortableZipPlugin : InstallerPlugin
         auto zip = new ZipArchive();
         auto root = project.rootDir;
 
+        void addBytes(string zipName, const(ubyte)[] data)
+        {
+            auto norm = zipName.replace(`\`, "/");
+            auto member = new ArchiveMember();
+            member.name = norm;
+            member.expandedData = data.dup;
+            member.compressionMethod = CompressionMethod.deflate;
+            zip.addMember(member);
+        }
+
         void addFile(string absPath)
         {
             if (!exists(absPath) || !isFile(absPath))
                 return;
-            auto rel = relativePath(absPath, root);
-            if (rel.startsWith("dist") || rel == "installer.kdl" || rel.endsWith(".zip"))
+            auto rel = relativePath(absPath, root).replace(`\`, "/");
+            if (rel == "dist" || rel.startsWith("dist/") || rel == "installer.kdl" || rel == "ci-runner.sdl" || rel.endsWith(".zip"))
                 return;
-            auto member = new ArchiveMember();
-            member.name = rel;
-            member.expandedData = cast(ubyte[])read(absPath);
-            member.compressionMethod = CompressionMethod.deflate;
-            zip.addMember(member);
+            addBytes(rel, cast(const(ubyte)[]) read(absPath));
         }
 
         void walk(string dir)
@@ -84,6 +93,43 @@ final class PortableZipPlugin : InstallerPlugin
             }
         }
 
+        // SH-15: Bundle OpenShellOrg CLI shim assets + one-command register/unregister helpers.
+        auto shims = effectiveShims(project);
+        if (shims.length > 0)
+        {
+            auto scopeArg = (project.shimScope.toLower == "machine") ? "Machine" : "User";
+            addBytes("register-osh-shim.ps1", cast(const(ubyte)[]) emitRegisterOshShimPs1(shims[0].command, project.id, "ibex"));
+
+            auto stub = findDispatcherStub();
+            if (stub.length > 0 && exists(stub))
+                addBytes("osh-shim.exe", cast(const(ubyte)[]) read(stub));
+
+            auto reg = appender!string();
+            reg.formattedWrite("# Register %s CLI shim(s) via OpenShellOrg SH-n (no per-app PATH pollution)\n", project.name);
+            reg.formattedWrite("$ErrorActionPreference = 'Stop'\n");
+            foreach (s; shims)
+            {
+                auto targetWin = s.target.replace("/", `\`);
+                reg.formattedWrite(
+                    "& (Join-Path $PSScriptRoot 'register-osh-shim.ps1') -Action Register -Command '%s' -TargetExe (Join-Path $PSScriptRoot '%s') -StubExe (Join-Path $PSScriptRoot 'osh-shim.exe') -Owner 'ibex' -Package '%s' -PackageVersion '%s' -Scope %s\n",
+                    s.command, targetWin, project.id, project.version_, scopeArg
+                );
+            }
+            addBytes("install-shim.ps1", cast(const(ubyte)[]) reg.data);
+
+            auto unreg = appender!string();
+            unreg.formattedWrite("# Unregister %s CLI shim(s) via OpenShellOrg SH-n\n", project.name);
+            unreg.formattedWrite("$ErrorActionPreference = 'Stop'\n");
+            foreach (s; shims)
+            {
+                unreg.formattedWrite(
+                    "& (Join-Path $PSScriptRoot 'register-osh-shim.ps1') -Action Unregister -Command '%s' -Owner 'ibex' -Scope %s\n",
+                    s.command, scopeArg
+                );
+            }
+            addBytes("uninstall-shim.ps1", cast(const(ubyte)[]) unreg.data);
+        }
+
         write(outFile, zip.build());
         return "Wrote " ~ outFile;
     }
@@ -92,4 +138,35 @@ final class PortableZipPlugin : InstallerPlugin
 shared static this()
 {
     registerBuiltin(new PortableZipPlugin());
+}
+
+unittest
+{
+    import std.file : rmdirRecurse, tempDir;
+    auto tmp = buildPath(tempDir(), "ibex-zip-test");
+    if (exists(tmp)) rmdirRecurse(tmp);
+    mkdirRecurse(buildPath(tmp, "bin"));
+    scope (exit) if (exists(tmp)) rmdirRecurse(tmp);
+
+    write(buildPath(tmp, "bin", "demo.exe"), "fake-exe");
+    write(buildPath(tmp, "distribution.txt"), "keep-me");
+
+    InstallerProject p;
+    p.rootDir = tmp;
+    p.name = "DemoZip";
+    p.id = "org.devcentr.demozip";
+    p.version_ = "0.1.0";
+    p.exe = "bin/demo.exe";
+    p.addToPath = true;
+    p.files = ["*"];
+
+    auto plug = new PortableZipPlugin();
+    auto outDir = buildPath(tmp, "dist");
+    plug.build(p, outDir);
+    auto archive = new ZipArchive(read(buildPath(outDir, "DemoZip-0.1.0.zip")));
+    assert("bin/demo.exe" in archive.directory);
+    assert("distribution.txt" in archive.directory);
+    assert("register-osh-shim.ps1" in archive.directory);
+    assert("install-shim.ps1" in archive.directory);
+    assert("uninstall-shim.ps1" in archive.directory);
 }

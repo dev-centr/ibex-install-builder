@@ -1,5 +1,14 @@
 ﻿= Changelog
 
+== 2026-11-30 - OpenShellOrg CLI Shims (SH-15) default & bug fixes
+
+* Default all installer plugins (`inno`, `nsis`, `msi`, `msix`, `portable-zip`, `install-coordinator` / `uil`) to OpenShellOrg CLI Shims (`SH-1`..`SH-15`) instead of raw private-directory `PATH` appends; raw `PATH` mutation is now an explicit `path-mode "legacy-path"` escape hatch.
+* Added `path-mode`, `shim-scope` (`user` / `machine`), and `shims { shim "<cmd>" target="<rel>" }` to `installer.kdl`, plus `--scope=user|machine` on `ibex shim` subcommands.
+* Fixed `inplace_path.d` on Windows to read/write Registry `PATH` directly via Win32 APIs (preserving `REG_EXPAND_SZ`, normalizing `%VAR%` entries, never shell-escaping or truncating via `setx`).
+* Fixed `osh-shim.exe` Job Object race (`CREATE_SUSPENDED` + `AssignProcessToJobObject` + `ResumeThread`), added `working-dir` and multi-token `args` support, and clean error exit codes on malformed manifests.
+* Fixed critical installer plugin bugs: Inno/NSIS raw-string double backslashes (`\\`), NSIS `user`-level `$LOCALAPPDATA` install dir and missing `Section "Uninstall"`, `msi_msix.d` JSON schema mismatch against `msi-generator` (`FolderSpec`, `targetName`, `componentIds`, deterministic GUIDs, semver normalization, deferred WiX shim fragment), `portable-zip` path separators and `dist/` filtering, `install-coordinator` tool detection, KDL unescaping in `project.d` / `ci_profile.d`, `emit-template` backslash escaping, and non-zero exit propagation when build compilers fail.
+* Release workflow now builds and uploads `osh-shim-windows-amd64.exe` alongside `ibex-windows-amd64.exe`.
+
 == 2026-11-15
 
 * The README contents list now sits under the header inside the expander.

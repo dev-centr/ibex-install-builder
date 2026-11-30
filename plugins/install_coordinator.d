@@ -1,11 +1,12 @@
 module easyinstaller.plugins.install_coordinator;
 
 import easyinstaller.plugin;
-import easyinstaller.project : InstallerProject, extra, extraFlag;
+import easyinstaller.project : InstallerProject, effectiveShims, extra, extraFlag, useLegacyRawPath;
+import std.array : join;
 import std.file : exists, mkdirRecurse, write;
 import std.json;
 import std.path : buildPath;
-import std.string : format;
+import std.string : toLower;
 
 /// Emit UIL manifests and Install Coordinator job JSON (queue plane handoff).
 final class InstallCoordinatorPlugin : InstallerPlugin
@@ -14,7 +15,7 @@ final class InstallCoordinatorPlugin : InstallerPlugin
     string displayName() { return "Install Coordinator (UIL)"; }
     string[] targets() { return ["all"]; }
     bool canBuild() { return true; }
-    string detectTool() { return "install-coordinator"; }
+    string detectTool() { return which("install-coordinator"); }
     string guiName() { return "Install Coordinator"; }
     string guiInstallUrl() { return "https://github.com/dev-centr/install-coordinator"; }
     string guiDetectHint() { return "install-coordinator on PATH"; }
@@ -62,7 +63,8 @@ final class InstallCoordinatorPlugin : InstallerPlugin
 
     private string emitUilJson(const ref InstallerProject project)
     {
-        string installScope = extra(project, "uilScope", "perUser");
+        string defaultScope = (project.shimScope.toLower == "machine") ? "perMachine" : "perUser";
+        string installScope = extra(project, "uilScope", defaultScope);
         bool sxs = extraFlag(project, "sideBySide", false);
         JSONValue root = JSONValue.emptyObject;
         root["uilVersion"] = JSONValue("1.0");
@@ -93,7 +95,25 @@ final class InstallCoordinatorPlugin : InstallerPlugin
         JSONValue payload = JSONValue.emptyObject;
         payload["entries"] = entries;
         root["payload"] = payload;
-        if (project.addToPath)
+
+        auto shims = effectiveShims(project);
+        if (shims.length > 0)
+        {
+            // SH-15: Default to OpenShellOrg CLI shim claims instead of private directory PATH mutation.
+            JSONValue claims = JSONValue.emptyArray;
+            foreach (s; shims)
+            {
+                JSONValue sc = JSONValue.emptyObject;
+                sc["type"] = JSONValue("cli_shim");
+                sc["command"] = JSONValue(s.command);
+                sc["target"] = JSONValue("${role:bin}/" ~ s.target);
+                sc["standard"] = JSONValue("openshellorg-sh-n");
+                sc["scope"] = JSONValue(installScope == "perMachine" ? "machine" : "user");
+                claims.array ~= sc;
+            }
+            root["claims"] = claims;
+        }
+        else if (useLegacyRawPath(project))
         {
             JSONValue claims = JSONValue.emptyArray;
             JSONValue pe = JSONValue.emptyObject;
@@ -113,13 +133,14 @@ final class InstallCoordinatorPlugin : InstallerPlugin
 
     private string emitCoordinatorJob(const ref InstallerProject project, string uilPath)
     {
+        string defaultScope = (project.shimScope.toLower == "machine") ? "perMachine" : "perUser";
         JSONValue root = JSONValue.emptyObject;
         root["displayName"] = JSONValue(project.name);
         root["publisher"] = JSONValue(project.publisher);
         root["version"] = JSONValue(project.version_);
         root["presentation"] = JSONValue("thinStub");
         root["termsAccepted"] = JSONValue(true);
-        root.object["scope"] = JSONValue(extra(project, "uilScope", "perUser"));
+        root.object["scope"] = JSONValue(extra(project, "uilScope", defaultScope));
         JSONValue claims = JSONValue.emptyObject;
         claims["msi"] = JSONValue(false);
         root["claims"] = claims;
@@ -170,4 +191,26 @@ shared static this()
     registerBuiltin(new UilPlugin());
 }
 
-private import std.array : join;
+unittest
+{
+    import std.file : readText, rmdirRecurse, tempDir;
+    auto tmp = buildPath(tempDir(), "ibex-uil-test");
+    if (exists(tmp)) rmdirRecurse(tmp);
+    mkdirRecurse(tmp);
+    scope (exit) if (exists(tmp)) rmdirRecurse(tmp);
+
+    InstallerProject p;
+    p.rootDir = tmp;
+    p.name = "DemoUil";
+    p.id = "org.devcentr.demouil";
+    p.version_ = "0.1.0";
+    p.exe = "demo.exe";
+    p.addToPath = true;
+
+    auto plug = new InstallCoordinatorPlugin();
+    auto outDir = buildPath(tmp, "dist");
+    plug.emitSources(p, outDir);
+    auto j = parseJSON(readText(buildPath(outDir, "DemoUil.uil.json")));
+    assert(j["claims"][0]["type"].str == "cli_shim");
+    assert(j["claims"][0]["command"].str == "demo");
+}

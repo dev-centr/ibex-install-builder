@@ -34,7 +34,7 @@ if (Test-Path (Join-Path $siblingCli "dub.json")) {
     if (Test-Path $built) {
         Copy-Item -Force $built $target
         Write-Output "Installed $target"
-        Write-Output "Add to PATH: ibex inplace-path add `"$dest`""
+        Write-Output "Register CLI shim (SH-n): ibex shim add scriptbook `"$target`" --package=org.devcentr.scriptbook"
         exit 0
     }
 }
@@ -55,7 +55,7 @@ if (Get-Command gh -ErrorAction SilentlyContinue) {
         Remove-Item -Recurse -Force $tmp -ErrorAction SilentlyContinue
     }
     Write-Output "Installed $target"
-    Write-Output "Add to PATH: ibex inplace-path add `"$dest`""
+    Write-Output "Register CLI shim (SH-n): ibex shim add scriptbook `"$target`" --package=org.devcentr.scriptbook"
     exit 0
 }
 

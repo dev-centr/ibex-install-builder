@@ -75,18 +75,8 @@ string toSdl(const ref CiRunnerProfile p)
 
 private string extractQuoted(string line)
 {
-    import std.array : split;
-    auto i = line.indexOf('"');
-    if (i < 0)
-    {
-        auto toks = line.strip.split(" ");
-        return toks.length > 1 ? toks[$ - 1].strip : "";
-    }
-    auto rest = line[i + 1 .. $];
-    auto j = rest.indexOf('"');
-    if (j < 0)
-        return rest;
-    return rest[0 .. j];
+    import easyinstaller.project : projExtractQuoted = extractQuoted;
+    return projExtractQuoted(line);
 }
 
 CiRunnerProfile parseSdl(string text, string rootDir)

@@ -36,11 +36,16 @@ jobs:
       - name: Build
         run: dub build --build=release
 
+      - name: Build Windows osh-shim dispatcher (SH-3)
+        if: runner.os == 'Windows'
+        run: dub build -c osh-shim --build=release
+
       - name: Rename artifacts (Ibex + transitional easy-installer name)
         shell: bash
         run: |
           if [ "${{ runner.os }}" = "Windows" ]; then
             mv ibex.exe "${{ matrix.asset_name }}"
+            mv osh-shim.exe "osh-shim-windows-amd64.exe"
           else
             mv ibex "${{ matrix.asset_name }}"
             chmod +x "${{ matrix.asset_name }}"
@@ -54,4 +59,6 @@ jobs:
           files: |
             ${{ matrix.asset_name }}
             ${{ matrix.legacy_name }}
+            osh-shim-windows-amd64.exe
+          fail_on_unmatched_files: false
           generate_release_notes: true

@@ -4,8 +4,15 @@ import std.algorithm : canFind, filter, map, sort;
 import std.array : array, join, split;
 import std.conv : to;
 import std.file : exists, mkdirRecurse, readText, write;
-import std.path : absolutePath, baseName, buildPath, dirName;
+import std.path : absolutePath, baseName, buildPath, dirName, stripExtension;
 import std.string : strip, splitLines, startsWith, indexOf, replace, toLower;
+
+/// Explicit CLI shim entry declared in `installer.kdl` (`shims { ... }`).
+struct CliShimSpec
+{
+    string command; /// Canonical command name (SH-7), e.g. "rundock"
+    string target;  /// Relative path inside install dir, e.g. "engine/rundock.exe" (defaults to `<command>.exe` or `project.exe`)
+}
 
 /// Installer project model (serialized as installer.kdl).
 struct InstallerProject
@@ -18,9 +25,58 @@ struct InstallerProject
     string plugin = "portable-zip";
     string[] files; /// relative or absolute paths to include
     string exe; /// primary executable (optional)
-    bool addToPath; /// ask installer to add install dir to PATH
+    bool addToPath; /// expose CLI on PATH (uses SH-n shim by default unless pathMode == "legacy-path")
+    string pathMode = "shim"; /// "shim" (SH-15 default), "legacy-path", or "none"
+    string shimScope = "user"; /// "user" (%USERPROFILE%\.local\bin) or "machine" (%ProgramData%\osh\bin)
+    CliShimSpec[] shims; /// explicit CLI shims; if empty and addToPath && pathMode=="shim", derived from exe/name
     string[string] extras; /// plugin-owned overlay (installer.kdl extras {})
     string rootDir; /// directory containing installer.kdl
+}
+
+/// Resolve the effective list of CLI shims an installer should register (SH-15 default).
+CliShimSpec[] effectiveShims(const ref InstallerProject p)
+{
+    auto mode = p.pathMode.length ? p.pathMode.toLower : "shim";
+    if (mode == "none" || mode == "legacy-path")
+        return [];
+    if (p.shims.length > 0)
+    {
+        CliShimSpec[] resolved;
+        foreach (s; p.shims)
+        {
+            CliShimSpec c = s;
+            if (!c.target.length)
+                c.target = p.exe.length ? p.exe : (c.command ~ ".exe");
+            resolved ~= c;
+        }
+        return resolved;
+    }
+    if (!p.addToPath)
+        return [];
+
+    string target = p.exe.length ? p.exe : (p.name ~ ".exe");
+    string cmd = canonicalCmdFromExe(p.exe.length ? p.exe : p.name);
+    return [CliShimSpec(cmd, target)];
+}
+
+/// Whether raw private-directory PATH mutation should be emitted (explicit SH-15 legacy escape hatch only).
+bool useLegacyRawPath(const ref InstallerProject p)
+{
+    return p.addToPath && p.pathMode.toLower == "legacy-path";
+}
+
+private string canonicalCmdFromExe(string exeOrName)
+{
+    auto b = baseName(exeOrName.strip);
+    auto low = b.toLower;
+    if (low.endsWith(".exe") || low.endsWith(".cmd") || low.endsWith(".bat"))
+        return b[0 .. $ - 4];
+    return b;
+}
+
+private bool endsWith(string s, string suffix) pure @safe
+{
+    return s.length >= suffix.length && s[$ - suffix.length .. $] == suffix;
 }
 
 string extra(const ref InstallerProject p, string key, string fallback = "")
@@ -56,38 +112,55 @@ InstallerProject defaultProject(string dir, string plugin = "portable-zip")
     p.name = baseName(p.rootDir);
     p.id = "local." ~ p.name;
     p.plugin = plugin.length ? plugin : "portable-zip";
+    p.pathMode = "shim";
+    p.shimScope = "user";
     p.files = ["*"];
     return p;
 }
 
+private string escapeKdlStr(string s) pure @safe
+{
+    return s.replace(`\`, `\\`).replace(`"`, `\"`).replace("\n", `\n`).replace("\r", `\r`).replace("\t", `\t`);
+}
+
 string toKdl(const ref InstallerProject p)
 {
-    import std.string : replace;
-    string esc(string s)
-    {
-        return s.replace(`\`, `\\`).replace(`"`, `\"`);
-    }
     string[] lines;
     lines ~= `installer {`;
-    lines ~= `    name "` ~ esc(p.name) ~ `"`;
-    lines ~= `    version "` ~ esc(p.version_) ~ `"`;
-    lines ~= `    id "` ~ esc(p.id) ~ `"`;
-    lines ~= `    publisher "` ~ esc(p.publisher) ~ `"`;
-    lines ~= `    description "` ~ esc(p.description) ~ `"`;
-    lines ~= `    plugin "` ~ esc(p.plugin) ~ `"`;
+    lines ~= `    name "` ~ escapeKdlStr(p.name) ~ `"`;
+    lines ~= `    version "` ~ escapeKdlStr(p.version_) ~ `"`;
+    lines ~= `    id "` ~ escapeKdlStr(p.id) ~ `"`;
+    lines ~= `    publisher "` ~ escapeKdlStr(p.publisher) ~ `"`;
+    lines ~= `    description "` ~ escapeKdlStr(p.description) ~ `"`;
+    lines ~= `    plugin "` ~ escapeKdlStr(p.plugin) ~ `"`;
     if (p.exe.length)
-        lines ~= `    exe "` ~ esc(p.exe) ~ `"`;
+        lines ~= `    exe "` ~ escapeKdlStr(p.exe) ~ `"`;
     lines ~= `    add-to-path ` ~ (p.addToPath ? "true" : "false");
+    lines ~= `    path-mode "` ~ escapeKdlStr(p.pathMode.length ? p.pathMode : "shim") ~ `"`;
+    if (p.shimScope.length && p.shimScope != "user")
+        lines ~= `    shim-scope "` ~ escapeKdlStr(p.shimScope) ~ `"`;
+    if (p.shims.length)
+    {
+        lines ~= `    shims {`;
+        foreach (s; p.shims)
+        {
+            if (s.target.length)
+                lines ~= `        shim "` ~ escapeKdlStr(s.command) ~ `" target="` ~ escapeKdlStr(s.target) ~ `"`;
+            else
+                lines ~= `        shim "` ~ escapeKdlStr(s.command) ~ `"`;
+        }
+        lines ~= `    }`;
+    }
     if (p.extras.length)
     {
         lines ~= `    extras {`;
         foreach (k; p.extras.keys.sort)
-            lines ~= `        ` ~ k ~ ` "` ~ esc(p.extras[k]) ~ `"`;
+            lines ~= `        ` ~ k ~ ` "` ~ escapeKdlStr(p.extras[k]) ~ `"`;
         lines ~= `    }`;
     }
     lines ~= `    files {`;
     foreach (f; p.files)
-        lines ~= `        file "` ~ esc(f) ~ `"`;
+        lines ~= `        file "` ~ escapeKdlStr(f) ~ `"`;
     lines ~= `    }`;
     lines ~= `}`;
     lines ~= ``;
@@ -114,6 +187,11 @@ InstallerProject parseKdl(string text, string rootDir)
             section = "files";
             continue;
         }
+        if (line.canFind("shims {") || line == "shims {")
+        {
+            section = "shims";
+            continue;
+        }
         if (line == "}" || line == "};")
         {
             if (section.length)
@@ -126,7 +204,7 @@ InstallerProject parseKdl(string text, string rootDir)
             if (sp > 0)
             {
                 auto key = line[0 .. sp].strip;
-                auto val = extractQuoted(line);
+                auto val = extractQuoted(line[sp + 1 .. $]);
                 if (key.length)
                     p.extras[key] = val;
             }
@@ -139,42 +217,85 @@ InstallerProject parseKdl(string text, string rootDir)
                 p.files ~= v;
             continue;
         }
+        if (section == "shims")
+        {
+            auto cmd = extractQuoted(line);
+            auto target = extractNamedAttr(line, "target");
+            if (cmd.length)
+                p.shims ~= CliShimSpec(cmd, target);
+            continue;
+        }
         if (line.startsWith("name "))
-            p.name = extractQuoted(line);
+            p.name = extractQuoted(line["name ".length .. $]);
         else if (line.startsWith("version "))
-            p.version_ = extractQuoted(line);
+            p.version_ = extractQuoted(line["version ".length .. $]);
         else if (line.startsWith("id "))
-            p.id = extractQuoted(line);
+            p.id = extractQuoted(line["id ".length .. $]);
         else if (line.startsWith("publisher "))
-            p.publisher = extractQuoted(line);
+            p.publisher = extractQuoted(line["publisher ".length .. $]);
         else if (line.startsWith("description "))
-            p.description = extractQuoted(line);
+            p.description = extractQuoted(line["description ".length .. $]);
         else if (line.startsWith("plugin "))
-            p.plugin = extractQuoted(line);
+            p.plugin = extractQuoted(line["plugin ".length .. $]);
         else if (line.startsWith("exe "))
-            p.exe = extractQuoted(line);
+            p.exe = extractQuoted(line["exe ".length .. $]);
         else if (line.startsWith("add-to-path "))
-            p.addToPath = line.canFind("true");
+            p.addToPath = extractQuoted(line["add-to-path ".length .. $]).toLower == "true";
+        else if (line.startsWith("path-mode "))
+            p.pathMode = extractQuoted(line["path-mode ".length .. $]).toLower;
+        else if (line.startsWith("shim-scope "))
+            p.shimScope = extractQuoted(line["shim-scope ".length .. $]).toLower;
     }
     p.rootDir = absolutePath(rootDir);
     if (!p.files.length)
         p.files = ["*"];
+    if (!p.pathMode.length)
+        p.pathMode = "shim";
+    if (!p.shimScope.length)
+        p.shimScope = "user";
     return p;
 }
 
-private string extractQuoted(string line)
+/// Extract and unescape the first KDL quoted string (or bare token) from `segment`.
+string extractQuoted(string segment) pure @safe
 {
-    auto i = line.indexOf('"');
+    auto s = segment.strip;
+    auto i = s.indexOf('"');
     if (i < 0)
     {
-        auto parts = line.split(" ");
-        return parts.length > 1 ? parts[$ - 1].strip : "";
+        auto parts = s.split(" ");
+        return parts.length ? parts[$ - 1].strip : "";
     }
-    auto rest = line[i + 1 .. $];
-    auto j = rest.indexOf('"');
-    if (j < 0)
-        return rest;
-    return rest[0 .. j];
+    char[] outBuf;
+    bool esc = false;
+    for (size_t idx = cast(size_t)(i + 1); idx < s.length; idx++)
+    {
+        char c = s[idx];
+        if (esc)
+        {
+            if (c == 'n') outBuf ~= '\n';
+            else if (c == 'r') outBuf ~= '\r';
+            else if (c == 't') outBuf ~= '\t';
+            else outBuf ~= c;
+            esc = false;
+        }
+        else if (c == '\\')
+            esc = true;
+        else if (c == '"')
+            break;
+        else
+            outBuf ~= c;
+    }
+    return outBuf.idup;
+}
+
+private string extractNamedAttr(string line, string attrName) pure @safe
+{
+    auto needle = attrName ~ "=";
+    auto idx = line.indexOf(needle);
+    if (idx < 0)
+        return "";
+    return extractQuoted(line[idx + needle.length .. $]);
 }
 
 InstallerProject loadProject(string dirOrFile)
@@ -238,21 +359,47 @@ unittest
     auto kdl = `installer {
   name "Demo"
   plugin "inno"
+  exe "bin\\demo.exe"
+  add-to-path true
   extras {
     compression "zip"
     solid false
   }
+  shims {
+    shim "demo" target="bin\\demo.exe"
+  }
   files {
-    file "bin/app.exe"
+    file "bin\\demo.exe"
   }
 }`;
     auto p = parseKdl(kdl, ".");
     assert(p.name == "Demo");
     assert(p.plugin == "inno");
+    assert(p.exe == `bin\demo.exe`);
+    assert(p.addToPath);
+    assert(p.pathMode == "shim");
+    assert(!useLegacyRawPath(p));
+    assert(p.shims.length == 1 && p.shims[0].command == "demo" && p.shims[0].target == `bin\demo.exe`);
     assert(p.extras["compression"] == "zip");
     assert(p.extras["solid"] == "false");
     assert(!extraFlag(p, "solid", true));
-    assert(p.files == ["bin/app.exe"]);
+    assert(p.files == [`bin\demo.exe`]);
     auto round = parseKdl(toKdl(p), ".");
+    assert(round.exe == `bin\demo.exe`);
+    assert(round.files == [`bin\demo.exe`]);
+    assert(round.shims.length == 1 && round.shims[0].target == `bin\demo.exe`);
     assert(round.extras["compression"] == "zip");
+
+    // Default SH-15 shim derivation from add-to-path + exe
+    InstallerProject autoShim;
+    autoShim.name = "Rundock";
+    autoShim.exe = "engine/rundock.exe";
+    autoShim.addToPath = true;
+    auto eff = effectiveShims(autoShim);
+    assert(eff.length == 1 && eff[0].command == "rundock" && eff[0].target == "engine/rundock.exe");
+
+    // Explicit legacy escape hatch disables SH-15 shim and enables raw PATH
+    autoShim.pathMode = "legacy-path";
+    assert(effectiveShims(autoShim).length == 0);
+    assert(useLegacyRawPath(autoShim));
 }
