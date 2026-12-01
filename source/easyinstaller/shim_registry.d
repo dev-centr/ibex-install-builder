@@ -1,6 +1,6 @@
 module easyinstaller.shim_registry;
 
-import easyinstaller.inplace_path : countDirOnPath, ensureDirOnPath;
+import easyinstaller.inplace_path : countDirOnPath, ensureDirsAtTopOfPath, indexOfDirOnPath;
 import std.algorithm : canFind, sort, startsWith, endsWith;
 import std.array : appender, join;
 import std.digest.sha : sha256Of, toHexString;
@@ -85,6 +85,12 @@ string canonicalShimDir(ShimScope scope_ = ShimScope.user, string overrideDir = 
 string canonicalUserShimDir(string overrideDir = "")
 {
     return canonicalShimDir(ShimScope.user, overrideDir);
+}
+
+/// Canonical auto-imported shim subfolder (`<shim-dir>\auto` / `<shim-dir>/auto`, SH-1 / SH-17).
+string canonicalAutoShimDir(ShimScope scope_ = ShimScope.user, string overrideDir = "")
+{
+    return buildNormalizedPath(buildPath(canonicalShimDir(scope_, overrideDir), "auto"));
 }
 
 /// Path to the companion `.shim.kdl` manifest for a command inside `shimDir`.
@@ -308,10 +314,13 @@ string registerShim(
 
     writeAtomic(manifestPath, formatShimKdl(rec));
 
-    // SH-1: Ensure only the single canonical shim directory is on PATH (never the private app dir!)
+    // SH-1 / SH-17: Ensure BOTH the canonical shim directory and its `auto` subfolder
+    // are placed at the highest priority (positions 0 and 1) on PATH — never the private app dir!
     if (ensureOnPath && shimDirOverride.length == 0)
     {
-        ensureDirOnPath(shimDir, scope_ == ShimScope.machine);
+        string autoDir = canonicalAutoShimDir(scope_);
+        mkdirRecurse(autoDir);
+        ensureDirsAtTopOfPath([shimDir, autoDir], scope_ == ShimScope.machine);
     }
 
     return format("Registered SH-n shim '%s' -> %s\n  shim    : %s\n  manifest: %s", cmd, absTarget, shimBin, manifestPath);
@@ -392,12 +401,25 @@ ShimCheckResult[] verifyShims(string shimDirOverride = "", bool strict = false, 
 
     if (shimDirOverride.length == 0)
     {
-        auto hits = countDirOnPath(shimDir, scope_ == ShimScope.machine);
-        bool pathOk = (hits == 1);
+        bool isMachine = (scope_ == ShimScope.machine);
+        auto hits = countDirOnPath(shimDir, isMachine);
+        auto baseIdx = indexOfDirOnPath(shimDir, isMachine);
+        bool pathOk = (hits == 1 && baseIdx == 0);
         results ~= ShimCheckResult("SH-1/PATH", pathOk, shimDir,
-            hits == 1 ? "Canonical shim directory present on PATH exactly once."
+            pathOk ? "Canonical shim directory present once at highest priority (index 0) on PATH."
             : hits == 0 ? "Canonical shim directory is missing from PATH."
-            : format("Canonical shim directory appears %d times on PATH (should appear once).", hits));
+            : hits > 1 ? format("Canonical shim directory appears %d times on PATH (should appear once at index 0).", hits)
+            : format("Canonical shim directory is at index %d on PATH (should be at index 0 so it never gets truncated).", baseIdx));
+
+        string autoDir = canonicalAutoShimDir(scope_);
+        auto autoHits = countDirOnPath(autoDir, isMachine);
+        auto autoIdx = indexOfDirOnPath(autoDir, isMachine);
+        bool autoPathOk = (autoHits == 1 && autoIdx == 1);
+        results ~= ShimCheckResult("SH-1/AUTO-PATH", autoPathOk, autoDir,
+            autoPathOk ? "Auto-imported shim subfolder present once at index 1 on PATH (immediately after base shim dir)."
+            : autoHits == 0 ? "Auto-imported shim subfolder is missing from PATH (should be at index 1)."
+            : autoHits > 1 ? format("Auto-imported shim subfolder appears %d times on PATH (should appear once at index 1).", autoHits)
+            : format("Auto-imported shim subfolder is at index %d on PATH (should be at index 1 right after base shim dir).", autoIdx));
     }
 
     string firstStubHash = "";
@@ -505,14 +527,15 @@ string emitRegisterOshShimPs1(string defaultCommand = "mytool", string defaultPa
   Register or unregister a CLI command through the OpenShellOrg canonical shim directory (SH-1..SH-12).
 
 .DESCRIPTION
-  - User scope:    %%USERPROFILE%%\.local\bin
-  - Machine scope: %%ProgramData%%\osh\bin
+  - User scope:    %%USERPROFILE%%\.local\bin and %%USERPROFILE%%\.local\bin\auto
+  - Machine scope: %%ProgramData%%\osh\bin and %%ProgramData%%\osh\bin\auto
   Deploys the immutable osh-shim.exe dispatcher as <command>.exe (hardlink, or copy
   across volumes) and writes a UTF-8 (no BOM) <command>.shim.kdl manifest.
-  Never appends the application's private install directory to PATH; only ensures
-  the single canonical shim directory is present via Registry (preserving REG_EXPAND_SZ, never setx).
+  Never appends the application's private install directory to PATH; places both the
+  canonical shim directory and its auto subfolder at the HIGHEST priority (positions 0 and 1)
+  in Registry PATH (preserving REG_EXPAND_SZ, never setx) so shims never get truncated.
 
-  Spec: openshellorg/docs standard-cli-shims.adoc
+  Spec: openshellorg/docs standard-cli-shims.adoc (SH-1..SH-17)
 #>
 [CmdletBinding()]
 param(
@@ -609,12 +632,12 @@ function Test-PathContainsDir([string]$pathValue, [string]$dir) {
   return $false
 }
 
-function Get-PreferredPathEntry([string]$dir, [string]$scope, [Microsoft.Win32.RegistryValueKind]$kind) {
+function Get-PreferredPathEntries([string]$baseDir, [string]$autoDir, [string]$scope, [Microsoft.Win32.RegistryValueKind]$kind) {
   if ($kind -eq [Microsoft.Win32.RegistryValueKind]::ExpandString) {
-    if ($scope -eq 'Machine') { return '%%ProgramData%%\osh\bin' }
-    return '%%USERPROFILE%%\.local\bin'
+    if ($scope -eq 'Machine') { return @('%%ProgramData%%\osh\bin', '%%ProgramData%%\osh\bin\auto') }
+    return @('%%USERPROFILE%%\.local\bin', '%%USERPROFILE%%\.local\bin\auto')
   }
-  return $dir
+  return @($baseDir, $autoDir)
 }
 
 function Broadcast-EnvironmentChange {
@@ -628,8 +651,10 @@ function Broadcast-EnvironmentChange {
   [void][Win32.OshShimEnv]::SendMessageTimeout([IntPtr]0xffff, 0x1A, [UIntPtr]::Zero, 'Environment', 2, 5000, [ref]$result)
 }
 
-function Ensure-ShimDirOnPath {
-  param([string]$Dir, [string]$Scope)
+function Ensure-ShimDirsOnPath {
+  param([string]$BaseDir, [string]$AutoDir, [string]$Scope)
+  New-Item -ItemType Directory -Force -Path $BaseDir | Out-Null
+  New-Item -ItemType Directory -Force -Path $AutoDir | Out-Null
   $isMachine = ($Scope -eq 'Machine')
   $hive = if ($isMachine) { [Microsoft.Win32.Registry]::LocalMachine } else { [Microsoft.Win32.Registry]::CurrentUser }
   $subKey = if ($isMachine) { 'SYSTEM\CurrentControlSet\Control\Session Manager\Environment' } else { 'Environment' }
@@ -644,16 +669,30 @@ function Ensure-ShimDirOnPath {
     } catch {
       $current = ''
     }
-    if (Test-PathContainsDir $current $Dir) {
-      Write-Host "Already on $Scope PATH: $Dir"
+    $wantBase = Normalize-PathEntry $BaseDir
+    $wantAuto = Normalize-PathEntry $AutoDir
+    $parts = @($current -split ';' | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
+    $alreadyTop = ($parts.Count -ge 2) -and ((Normalize-PathEntry $parts[0]) -eq $wantBase) -and ((Normalize-PathEntry $parts[1]) -eq $wantAuto)
+    if ($alreadyTop) {
+      for ($i = 2; $i -lt $parts.Count; $i++) {
+        $n = Normalize-PathEntry $parts[$i]
+        if ($n -eq $wantBase -or $n -eq $wantAuto) { $alreadyTop = $false; break }
+      }
+    }
+    if ($alreadyTop) {
+      Write-Host "Already at top of $Scope PATH: $BaseDir ; $AutoDir"
       return
     }
-    $entry = Get-PreferredPathEntry $Dir $Scope $kind
-    if ([string]::IsNullOrWhiteSpace($current)) { $newValue = $entry }
-    else { $newValue = $current.TrimEnd(';') + ';' + $entry }
+    $entries = Get-PreferredPathEntries $BaseDir $AutoDir $Scope $kind
+    $rest = @($parts | Where-Object {
+      $n = Normalize-PathEntry $_
+      ($n -ne $wantBase) -and ($n -ne $wantAuto)
+    })
+    $ordered = @($entries[0], $entries[1]) + $rest
+    $newValue = $ordered -join ';'
     $key.SetValue('Path', $newValue, $kind)
     Broadcast-EnvironmentChange
-    Write-Host "Added to $Scope PATH (in-place, no setx): $entry"
+    Write-Host "Placed at top of $Scope PATH (in-place, no setx): $($entries[0]);$($entries[1])"
   } finally {
     $key.Close()
   }
@@ -742,7 +781,7 @@ shim version=1 {
 Write-Utf8NoBomAtomic $manifestPath ($kdl.Replace("`r`n", "`n"))
 
 if (-not $SkipPath -and -not $ShimDir) {
-  Ensure-ShimDirOnPath -Dir $dir -Scope $Scope
+  Ensure-ShimDirsOnPath -BaseDir $dir -AutoDir (Join-Path $dir 'auto') -Scope $Scope
 }
 
 Write-Host "Registered SH-n shim '$Command' -> $absTarget"
@@ -910,5 +949,7 @@ unittest
     assert(wixT.canFind(`Execute="deferred"`));
     auto pwshT = emitShimTemplate("pwsh", "demo", "DevCentr.Demo");
     assert(pwshT.canFind("Write-Utf8NoBomAtomic"));
+    assert(pwshT.canFind("Ensure-ShimDirsOnPath"));
+    assert(pwshT.canFind(`%USERPROFILE%\.local\bin\auto`));
     assert(!pwshT.canFind("Set-Content -Encoding UTF8"));
 }

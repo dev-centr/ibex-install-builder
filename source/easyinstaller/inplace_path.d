@@ -182,11 +182,15 @@ version (Windows)
             {
                 if (pathEquals(absDir, expandEnvVars(`%ProgramData%\osh\bin`)))
                     return `%ProgramData%\osh\bin`;
+                if (pathEquals(absDir, expandEnvVars(`%ProgramData%\osh\bin\auto`)))
+                    return `%ProgramData%\osh\bin\auto`;
             }
             else
             {
                 if (pathEquals(absDir, expandEnvVars(`%USERPROFILE%\.local\bin`)))
                     return `%USERPROFILE%\.local\bin`;
+                if (pathEquals(absDir, expandEnvVars(`%USERPROFILE%\.local\bin\auto`)))
+                    return `%USERPROFILE%\.local\bin\auto`;
             }
         }
         return absDir;
@@ -204,6 +208,92 @@ version (Windows)
                 hits++;
         }
         return hits;
+    }
+
+    /// Return the 0-based index of `dir` on User or Machine Registry PATH, or -1 if absent.
+    ptrdiff_t indexOfDirOnPath(string dir, bool machineScope = false)
+    {
+        auto raw = readRawRegistryPath(machineScope);
+        auto want = canonicalPathEntry(dir);
+        foreach (idx, part; splitPath(raw.value))
+        {
+            if (canonicalPathEntry(part) == want)
+                return cast(ptrdiff_t) idx;
+        }
+        return -1;
+    }
+
+    /// Pure helper: promote `topEntries` to indices 0..N-1 of `existing`, removing any lower duplicates.
+    string[] promoteEntriesToFront(string[] existing, string[] topEntries, string[] topCanonical)
+    {
+        string[] rest;
+        foreach (p; existing)
+        {
+            auto c = canonicalPathEntry(p);
+            if (!topCanonical.canFind(c))
+                rest ~= p;
+        }
+        return topEntries ~ rest;
+    }
+
+    /// Ensure `dirs` (for example `[<shim-dir>, <shim-dir>\auto]`) are present at the
+    /// HIGHEST priority (indices 0..N-1) of User or Machine Registry PATH, deduplicated
+    /// and preserving REG_EXPAND_SZ (SH-1, SH-17).
+    string ensureDirsAtTopOfPath(string[] dirs, bool machineScope = false)
+    {
+        import std.file : mkdirRecurse;
+        string[] absDirs;
+        foreach (d; dirs)
+        {
+            auto abs = normalizeDir(d);
+            if (!exists(abs))
+                mkdirRecurse(abs);
+            absDirs ~= abs;
+        }
+
+        auto raw = readRawRegistryPath(machineScope);
+        auto parts = splitPath(raw.value);
+
+        string[] preferred;
+        string[] topCanon;
+        foreach (abs; absDirs)
+        {
+            preferred ~= preferredRegistryEntry(abs, machineScope, raw.regType);
+            topCanon ~= canonicalPathEntry(abs);
+        }
+
+        bool alreadyTop = (parts.length >= absDirs.length);
+        if (alreadyTop)
+        {
+            foreach (i, c; topCanon)
+            {
+                if (canonicalPathEntry(parts[i]) != c)
+                {
+                    alreadyTop = false;
+                    break;
+                }
+            }
+            if (alreadyTop)
+            {
+                // Also verify no duplicates linger later in PATH
+                foreach (p; parts[absDirs.length .. $])
+                {
+                    if (topCanon.canFind(canonicalPathEntry(p)))
+                    {
+                        alreadyTop = false;
+                        break;
+                    }
+                }
+            }
+        }
+
+        if (alreadyTop)
+            return "Already at top of " ~ (machineScope ? "machine" : "user") ~ " PATH: " ~ preferred.join(";");
+
+        auto updated = promoteEntriesToFront(parts, preferred, topCanon);
+        writeRawRegistryPath(machineScope, updated.join(";"), raw.regType);
+        return "Placed at top of " ~ (machineScope ? "machine" : "user") ~ " PATH (in-place): " ~ preferred.join(";")
+            ~ "\nOpen a new terminal for the change to take effect.";
     }
 
     /// Ensure `dir` is present on User or Machine Registry PATH without duplicating or clobbering REG_EXPAND_SZ.
@@ -260,6 +350,43 @@ else
                 hits++;
         }
         return hits;
+    }
+
+    ptrdiff_t indexOfDirOnPath(string dir, bool machineScope = false)
+    {
+        auto want = normalizeDir(dir);
+        auto pathEnv = environment.get("PATH", "");
+        foreach (idx, part; pathEnv.split(":"))
+        {
+            auto s = part.strip;
+            if (s.length && normalizeDir(s) == want)
+                return cast(ptrdiff_t) idx;
+        }
+        return -1;
+    }
+
+    string ensureDirsAtTopOfPath(string[] dirs, bool machineScope = false)
+    {
+        import std.file : mkdirRecurse;
+        string[] absDirs;
+        foreach (d; dirs)
+        {
+            auto abs = normalizeDir(d);
+            if (!exists(abs))
+                mkdirRecurse(abs);
+            absDirs ~= abs;
+        }
+        auto existing = loadLedger();
+        string[] rest;
+        foreach (e; existing)
+        {
+            if (!absDirs.canFind(e))
+                rest ~= e;
+        }
+        auto combined = absDirs ~ rest;
+        writeUnixSnippet(combined);
+        return "Registered top-of-PATH entries: " ~ absDirs.join(":")
+            ~ "\nAdd to your shell rc:  source \"" ~ pathSnippetFile() ~ "\"";
     }
 
     string ensureDirOnPath(string dir, bool machineScope = false)
@@ -351,4 +478,15 @@ version (Windows) unittest
 {
     assert(canonicalPathEntry(`C:\Users\demo\.local\bin\`) == canonicalPathEntry(`C:\Users\demo\.local\bin`));
     assert(canonicalPathEntry(`c:/users/demo/.local/bin`) == canonicalPathEntry(`C:\Users\demo\.local\bin`));
+
+    auto promoted = promoteEntriesToFront(
+        [`C:\Tools`, `C:\Users\demo\.local\bin`, `C:\Other`, `C:\Users\demo\.local\bin\auto\`],
+        [`%USERPROFILE%\.local\bin`, `%USERPROFILE%\.local\bin\auto`],
+        [canonicalPathEntry(`C:\Users\demo\.local\bin`), canonicalPathEntry(`C:\Users\demo\.local\bin\auto`)]
+    );
+    assert(promoted.length == 4);
+    assert(promoted[0] == `%USERPROFILE%\.local\bin`);
+    assert(promoted[1] == `%USERPROFILE%\.local\bin\auto`);
+    assert(promoted[2] == `C:\Tools`);
+    assert(promoted[3] == `C:\Other`);
 }
