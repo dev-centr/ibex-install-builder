@@ -290,8 +290,35 @@ version (Windows)
         if (alreadyTop)
             return "Already at top of " ~ (machineScope ? "machine" : "user") ~ " PATH: " ~ preferred.join(";");
 
+        // Build explicit detection diagnostic for unprioritized / duplicated shim paths
+        ptrdiff_t baseIdx = -1;
+        ptrdiff_t autoIdx = -1;
+        size_t baseCount = 0;
+        size_t autoCount = 0;
+        foreach (i, p; parts)
+        {
+            auto c = canonicalPathEntry(p);
+            if (topCanon.length > 0 && c == topCanon[0])
+            {
+                if (baseIdx == -1) baseIdx = cast(ptrdiff_t) i;
+                baseCount++;
+            }
+            if (topCanon.length > 1 && c == topCanon[1])
+            {
+                if (autoIdx == -1) autoIdx = cast(ptrdiff_t) i;
+                autoCount++;
+            }
+        }
+        bool wasPresentUnprioritized = (baseCount > 0 || autoCount > 0);
+
         auto updated = promoteEntriesToFront(parts, preferred, topCanon);
         writeRawRegistryPath(machineScope, updated.join(";"), raw.regType);
+        import std.format : format;
+        if (wasPresentUnprioritized)
+        {
+            return format("Detected unprioritized %s shim PATH (base idx=%d count=%d, auto idx=%d count=%d); corrected to indices 0 and 1: %s\nOpen a new terminal for the change to take effect.",
+                machineScope ? "machine" : "user", baseIdx, baseCount, autoIdx, autoCount, preferred.join(";"));
+        }
         return "Placed at top of " ~ (machineScope ? "machine" : "user") ~ " PATH (in-place): " ~ preferred.join(";")
             ~ "\nOpen a new terminal for the change to take effect.";
     }
