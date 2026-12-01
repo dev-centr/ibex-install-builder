@@ -62,3 +62,26 @@ jobs:
             osh-shim-windows-amd64.exe
           fail_on_unmatched_files: false
           generate_release_notes: true
+
+  winget:
+    name: Submit to WinGet (DevCentr.Ibex)
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: windows-latest
+    env:
+      WINGET_TOKEN: ${{ secrets.WINGET_TOKEN }}
+    steps:
+      - name: Warn if WINGET_TOKEN is not available
+        if: ${{ env.WINGET_TOKEN == '' }}
+        shell: pwsh
+        run: |
+          Write-Host "::warning::WINGET_TOKEN is not set (on GitHub Free, org-level secrets only work in public repos; private repos or forks need a repo-level secret). Skipping winget-pkgs submission."
+
+      - name: Submit new version to microsoft/winget-pkgs
+        if: ${{ env.WINGET_TOKEN != '' }}
+        uses: vedantmgoyal9/winget-releaser@v2
+        with:
+          identifier: DevCentr.Ibex
+          installers-regex: '^ibex-windows-amd64\.exe$'
+          token: ${{ secrets.WINGET_TOKEN }}
+          fork-user: AMDphreak
