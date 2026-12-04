@@ -257,6 +257,7 @@ int cmdNewProject(string[] args)
     }
     auto path = createNewProject(absolutePath(dir), plugin, intent, runner);
     writeln("Created ", path);
+    writeln("Also wrote contract.kdl (generation and folder policy).");
     if (intent == "ci-pipeline")
         writeln("Also wrote ci-runner.sdl and emitted CI files (see CI-INSTALLER.adoc).");
     return 0;

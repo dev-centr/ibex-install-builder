@@ -9,7 +9,9 @@
 ibex new-project . --plugin=portable-zip
 ----
 
-This writes `installer.kdl` and a short `INSTALLER.adoc`.
+This writes `installer.kdl`, `contract.kdl`, and a short `INSTALLER.adoc`.
+
+`contract.kdl` is the interface generation for that product. A newer copy satisfies a bundled copy only when the id matches, `compat` matches, and its version is greater or equal. A patch replaces files in the existing directory. A minor or major release uses a new directory and copies only the paths listed under `carry`. Configs are not copied unless listed.
 
 == Edit
 

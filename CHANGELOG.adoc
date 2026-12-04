@@ -1,5 +1,11 @@
 ﻿= Changelog
 
+== 2026-12-04 - Install contract
+
+* `ibex new-project` writes `contract.kdl` beside `installer.kdl`.
+* `easyinstaller.contract.decideInstall` keeps a newer copy when it has the same id, the same `compat` generation, and a version greater than or equal to the bundled one.
+* A higher `compat` does not satisfy an older contract. A patch replaces files in the existing directory. A minor or major release uses `{root}/{id}/c{compat}/{version}` and copies only the `carry` paths.
+
 == 2026-11-30 - OpenShellOrg CLI Shims (SH-15) default & bug fixes
 
 * Default all installer plugins (`inno`, `nsis`, `msi`, `msix`, `portable-zip`, `install-coordinator` / `uil`) to OpenShellOrg CLI Shims (`SH-1`..`SH-15`) instead of raw private-directory `PATH` appends; raw `PATH` mutation is now an explicit `path-mode "legacy-path"` escape hatch.

@@ -325,6 +325,12 @@ string createNewProject(string dir, string plugin, string intent = "package", st
 {
     auto p = defaultProject(dir, plugin);
     saveProject(p);
+    auto contractPath = buildPath(dir, "contract.kdl");
+    if (!exists(contractPath))
+    {
+        import easyinstaller.contract : contractFileText;
+        write(contractPath, contractFileText(p.id, p.version_, 1));
+    }
     auto readme = buildPath(dir, "INSTALLER.adoc");
     if (!exists(readme))
     {

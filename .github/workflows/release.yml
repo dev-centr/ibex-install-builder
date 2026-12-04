@@ -33,6 +33,13 @@ jobs:
         with:
           compiler: ldc-latest
 
+      - name: Sibling KDL parser
+        shell: bash
+        run: |
+          root="${GITHUB_WORKSPACE}/../../dlang-supplemental"
+          mkdir -p "$root"
+          git clone --depth 1 https://github.com/dlang-supplemental/kdl-d.git "$root/kdl-d"
+
       - name: Build
         run: dub build --build=release
 

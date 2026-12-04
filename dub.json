@@ -9,6 +9,9 @@
 	"sourcePaths": ["source", "plugins"],
 	"importPaths": ["source", "plugins"],
 	"versions": ["EasyInstallerBuiltinPlugins"],
+	"dependencies": {
+		"kdl": { "path": "../../dlang-supplemental/kdl-d" }
+	},
 	"configurations": [
 		{
 			"name": "application",
