@@ -1,4 +1,4 @@
-/// OpenShellOrg CLI Shims (SH-3, SH-8, SH-9, SH-10) reference immutable static PE dispatcher.
+/// FreeCLI CLI Shims (SH-3, SH-8, SH-9, SH-10) reference immutable static PE dispatcher.
 ///
 /// Deploy this exact signed binary (hardlinked or copied) as `<shim-dir>/<command>.exe`
 /// alongside `<shim-dir>/<command>.shim.kdl`.
@@ -327,7 +327,7 @@ int main(string[] args)
     }
     else
     {
-        stderr.writeln("osh-shim: on Unix, use atomic symlinks per OpenShellOrg SH-4.");
+        stderr.writeln("osh-shim: on Unix, use atomic symlinks per FreeCLI SH-4.");
         return 2;
     }
 }

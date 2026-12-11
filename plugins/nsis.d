@@ -138,7 +138,7 @@ final class NsisPlugin : InstallerPlugin
 
         if (shims.length > 0)
         {
-            sb.formattedWrite("  ; OpenShellOrg CLI Shims (SH-n): immutable dispatcher + registrar\n");
+            sb.formattedWrite("  ; FreeCLI CLI Shims (SH-n): immutable dispatcher + registrar\n");
             sb.formattedWrite("  File \"osh-shim.exe\"\n");
             sb.formattedWrite("  File \"register-osh-shim.ps1\"\n");
             foreach (s; shims)

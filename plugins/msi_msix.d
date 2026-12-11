@@ -242,7 +242,7 @@ abstract class MsiGeneratorBackedPlugin : InstallerPlugin
     {
         auto sb = appender!string();
         sb.formattedWrite("<?xml version=\"1.0\" encoding=\"utf-8\"?>\n");
-        sb.formattedWrite("<!-- OpenShellOrg CLI Shims (SH-n) deferred CustomAction fragment for %s -->\n", project.name);
+        sb.formattedWrite("<!-- FreeCLI CLI Shims (SH-n) deferred CustomAction fragment for %s -->\n", project.name);
         sb.formattedWrite("<Wix xmlns=\"http://schemas.microsoft.com/wix/2006/wi\">\n");
         sb.formattedWrite("  <Fragment>\n");
         foreach (s; shims)

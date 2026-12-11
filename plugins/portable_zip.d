@@ -93,7 +93,7 @@ final class PortableZipPlugin : InstallerPlugin
             }
         }
 
-        // SH-15: Bundle OpenShellOrg CLI shim assets + one-command register/unregister helpers.
+        // SH-15: Bundle FreeCLI CLI shim assets + one-command register/unregister helpers.
         auto shims = effectiveShims(project);
         if (shims.length > 0)
         {
@@ -105,7 +105,7 @@ final class PortableZipPlugin : InstallerPlugin
                 addBytes("osh-shim.exe", cast(const(ubyte)[]) read(stub));
 
             auto reg = appender!string();
-            reg.formattedWrite("# Register %s CLI shim(s) via OpenShellOrg SH-n (no per-app PATH pollution)\n", project.name);
+            reg.formattedWrite("# Register %s CLI shim(s) via FreeCLI SH-n (no per-app PATH pollution)\n", project.name);
             reg.formattedWrite("$ErrorActionPreference = 'Stop'\n");
             foreach (s; shims)
             {
@@ -118,7 +118,7 @@ final class PortableZipPlugin : InstallerPlugin
             addBytes("install-shim.ps1", cast(const(ubyte)[]) reg.data);
 
             auto unreg = appender!string();
-            unreg.formattedWrite("# Unregister %s CLI shim(s) via OpenShellOrg SH-n\n", project.name);
+            unreg.formattedWrite("# Unregister %s CLI shim(s) via FreeCLI SH-n\n", project.name);
             unreg.formattedWrite("$ErrorActionPreference = 'Stop'\n");
             foreach (s; shims)
             {

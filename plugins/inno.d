@@ -135,7 +135,7 @@ final class InnoPlugin : InstallerPlugin
 
         if (shims.length > 0)
         {
-            sb.formattedWrite("; OpenShellOrg CLI Shims (SH-n): immutable dispatcher + registrar (no per-app PATH pollution)\n");
+            sb.formattedWrite("; FreeCLI CLI Shims (SH-n): immutable dispatcher + registrar (no per-app PATH pollution)\n");
             sb.formattedWrite("Source: \"osh-shim.exe\"; DestDir: \"{app}\"; Flags: ignoreversion\n");
             sb.formattedWrite("Source: \"register-osh-shim.ps1\"; DestDir: \"{app}\"; Flags: ignoreversion\n");
 

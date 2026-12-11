@@ -11,7 +11,7 @@ import std.path : absolutePath, baseName, buildNormalizedPath, buildPath, dirNam
 import std.process : environment;
 import std.string : lineSplitter, replace, strip, toLower;
 
-/// Installation scope per OpenShellOrg SH-1.
+/// Installation scope per FreeCLI SH-1.
 enum ShimScope
 {
     user,    /// %USERPROFILE%\.local\bin (Windows) / ~/.local/bin (Unix)
@@ -26,7 +26,7 @@ ShimScope parseShimScope(string s) pure @safe
     return ShimScope.user;
 }
 
-/// Declarative KDL v1 shim record per OpenShellOrg CLI Shims (SH-6).
+/// Declarative KDL v1 shim record per FreeCLI CLI Shims (SH-6).
 struct ShimRecord
 {
     string command;
@@ -50,7 +50,7 @@ struct ShimCheckResult
     string detail;
 }
 
-/// Canonical shim directory per OpenShellOrg SH-1 / SH-2.
+/// Canonical shim directory per FreeCLI SH-1 / SH-2.
 string canonicalShimDir(ShimScope scope_ = ShimScope.user, string overrideDir = "")
 {
     if (overrideDir.length > 0)
@@ -81,7 +81,7 @@ string canonicalShimDir(ShimScope scope_ = ShimScope.user, string overrideDir = 
     }
 }
 
-/// Canonical user shim directory per OpenShellOrg SH-1 / SH-2 (`~/.local/bin`).
+/// Canonical user shim directory per FreeCLI SH-1 / SH-2 (`~/.local/bin`).
 string canonicalUserShimDir(string overrideDir = "")
 {
     return canonicalShimDir(ShimScope.user, overrideDir);
@@ -385,7 +385,7 @@ ShimRecord[] listShims(string shimDirOverride = "", ShimScope scope_ = ShimScope
     return outRecs;
 }
 
-/// Automated compliance verifier for OpenShellOrg CLI Shims (SH-1..SH-12, T-1..T-10).
+/// Automated compliance verifier for FreeCLI CLI Shims (SH-1..SH-12, T-1..T-10).
 ShimCheckResult[] verifyShims(string shimDirOverride = "", bool strict = false, ShimScope scope_ = ShimScope.user)
 {
     ShimCheckResult[] results;
@@ -524,7 +524,7 @@ string emitRegisterOshShimPs1(string defaultCommand = "mytool", string defaultPa
     return format(q"PS1
 <#
 .SYNOPSIS
-  Register or unregister a CLI command through the OpenShellOrg canonical shim directory (SH-1..SH-12).
+  Register or unregister a CLI command through the FreeCLI canonical shim directory (SH-1..SH-12).
 
 .DESCRIPTION
   - User scope:    %%USERPROFILE%%\.local\bin and %%USERPROFILE%%\.local\bin\auto
@@ -535,7 +535,7 @@ string emitRegisterOshShimPs1(string defaultCommand = "mytool", string defaultPa
   canonical shim directory and its auto subfolder at the HIGHEST priority (positions 0 and 1)
   in Registry PATH (preserving REG_EXPAND_SZ, never setx) so shims never get truncated.
 
-  Spec: openshellorg/docs standard-cli-shims.adoc (SH-1..SH-17)
+  Spec: FreeCLI/docs standard-cli-shims.adoc (SH-1..SH-17)
 #>
 [CmdletBinding()]
 param(
@@ -854,7 +854,7 @@ string emitShimTemplate(string fmt, string commandName = "mytool", string pkgNam
     if (f == "inno")
     {
         return format(q"TMPL
-; OpenShellOrg CLI Shims (SH-n) - Inno Setup drop-in snippet
+; FreeCLI CLI Shims (SH-n) - Inno Setup drop-in snippet
 ; Registers '%s' in %%USERPROFILE%%\.local\bin instead of appending {app} to PATH.
 ; Ship osh-shim.exe and register-osh-shim.ps1 (generated via `ibex shim emit-template pwsh`) alongside your app.
 [Files]
@@ -871,7 +871,7 @@ TMPL", commandName, commandName, commandName, pkgName, commandName, commandName)
     if (f == "nsis")
     {
         return format(q"TMPL
-; OpenShellOrg CLI Shims (SH-n) - NSIS drop-in macros
+; FreeCLI CLI Shims (SH-n) - NSIS drop-in macros
 ; Registers '%s' via %%USERPROFILE%%\.local\bin without mutating PATH per app.
 ; Ship osh-shim.exe and register-osh-shim.ps1 (generated via `ibex shim emit-template pwsh`) in $INSTDIR.
 !macro RegisterOshShim CMD TARGET_EXE PKG_ID SCOPE
@@ -890,7 +890,7 @@ TMPL", commandName, commandName, commandName, pkgName, commandName);
     {
         return format(q"TMPL
 <?xml version="1.0" encoding="utf-8"?>
-<!-- OpenShellOrg CLI Shims (SH-n) - WiX / MSI deferred CustomAction fragment -->
+<!-- FreeCLI CLI Shims (SH-n) - WiX / MSI deferred CustomAction fragment -->
 <!-- Registers '%s' via %%ProgramData%%\osh\bin (Machine scope) without appending INSTALLDIR to PATH. -->
 <Wix xmlns="http://schemas.microsoft.com/wix/2006/wi">
   <Fragment>

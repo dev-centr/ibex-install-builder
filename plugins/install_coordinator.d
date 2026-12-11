@@ -99,7 +99,7 @@ final class InstallCoordinatorPlugin : InstallerPlugin
         auto shims = effectiveShims(project);
         if (shims.length > 0)
         {
-            // SH-15: Default to OpenShellOrg CLI shim claims instead of private directory PATH mutation.
+            // SH-15: Default to FreeCLI CLI shim claims instead of private directory PATH mutation.
             JSONValue claims = JSONValue.emptyArray;
             foreach (s; shims)
             {
