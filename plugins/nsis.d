@@ -103,7 +103,7 @@ final class NsisPlugin : InstallerPlugin
         sb.formattedWrite("RequestExecutionLevel %s\n", execLevel);
         sb.formattedWrite("Page directory\n");
         sb.formattedWrite("Page instfiles\n");
-        sb.formattedWrite("UninstPage confirm\n");
+        sb.formattedWrite("UninstPage uninstConfirm\n");
         sb.formattedWrite("UninstPage instfiles\n\n");
 
         sb.formattedWrite("Section \"Install\"\n");

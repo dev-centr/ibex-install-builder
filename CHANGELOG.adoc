@@ -1,4 +1,8 @@
-﻿= Changelog
+= Changelog
+
+== 2026-12-11 - NSIS uninstaller page
+
+* The NSIS plugin wrote `UninstPage confirm`, which makensis 3 rejects, so no NSIS installer could be built. It now writes `UninstPage uninstConfirm`.
 
 == 2026-12-04 - Install contract
 
