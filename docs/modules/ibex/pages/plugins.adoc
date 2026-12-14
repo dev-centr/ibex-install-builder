@@ -46,3 +46,7 @@ Type-specific fields live in `installer.kdl` `extras { }` — see xref:howto-plu
 == Install Coordinator / UIL
 
 Builtin plugin ids uil and install-coordinator emit Unity Install Layout manifests and Install Coordinator job JSON. See xref:install-coordinator-uil.adoc[Install Coordinator / UIL].
+
+== NSIS shortcuts and Installed apps entry
+
+The `nsis` plugin creates a Start menu shortcut to the project `exe` and writes an Installed apps entry (the Windows uninstall registry key, `HKCU` for user installs and `HKLM` for machine installs) named after the project `id`. The generated uninstaller removes both. Projects without an `exe` get the Installed apps entry but no shortcut.

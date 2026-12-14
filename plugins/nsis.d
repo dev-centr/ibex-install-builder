@@ -97,10 +97,13 @@ final class NsisPlugin : InstallerPlugin
         sb.formattedWrite("!define PRODUCT_NAME \"%s\"\n", project.name);
         sb.formattedWrite("!define PRODUCT_VERSION \"%s\"\n", project.version_);
         sb.formattedWrite("!define PRODUCT_PUBLISHER \"%s\"\n", project.publisher);
+        sb.formattedWrite("!define PRODUCT_ID \"%s\"\n", uninstallKey(project));
+        auto regRoot = isMachine ? "HKLM" : "HKCU";
         sb.formattedWrite("Name \"${PRODUCT_NAME}\"\n");
         sb.formattedWrite("OutFile \"%s\"\n", outFile);
         sb.formattedWrite("InstallDir \"%s\"\n", installDir);
         sb.formattedWrite("RequestExecutionLevel %s\n", execLevel);
+        sb.formattedWrite("!define UNINSTALL_KEY \"Software\\\\Microsoft\\\\Windows\\\\CurrentVersion\\\\Uninstall\\\\${PRODUCT_ID}\"\n");
         sb.formattedWrite("Page directory\n");
         sb.formattedWrite("Page instfiles\n");
         sb.formattedWrite("UninstPage uninstConfirm\n");
@@ -157,6 +160,26 @@ final class NsisPlugin : InstallerPlugin
             sb.formattedWrite("  ExecWait '\"$SYSDIR\\WindowsPowerShell\\v1.0\\powershell.exe\" -NoProfile -ExecutionPolicy Bypass -Command \"$k=[Microsoft.Win32.Registry]::CurrentUser.OpenSubKey(''Environment'',$true); $t=$k.GetValueKind(''Path''); $v=[string]$k.GetValue(''Path'','''',[Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames); if (($v -split '';'') -notcontains ''$INSTDIR'') { $k.SetValue(''Path'', ($v.TrimEnd('';'')+'';$INSTDIR''), $t) }; $k.Close()\"'\n");
         }
 
+        if (project.exe.length)
+        {
+            sb.formattedWrite("\n  ; Start menu shortcut\n");
+            sb.formattedWrite("  SetShellVarContext %s\n", isMachine ? "all" : "current");
+            sb.formattedWrite("  CreateShortcut \"$SMPROGRAMS\\${PRODUCT_NAME}.lnk\" \"$INSTDIR\\%s\" \"\" \"$INSTDIR\\%s\" 0\n",
+                project.exe.replace("/", `\`), project.exe.replace("/", `\`));
+        }
+
+        sb.formattedWrite("\n  ; Installed apps entry (Settings > Apps > Installed apps, and Programs and Features)\n");
+        sb.formattedWrite("  WriteRegStr %s \"${UNINSTALL_KEY}\" \"DisplayName\" \"${PRODUCT_NAME}\"\n", regRoot);
+        sb.formattedWrite("  WriteRegStr %s \"${UNINSTALL_KEY}\" \"DisplayVersion\" \"${PRODUCT_VERSION}\"\n", regRoot);
+        sb.formattedWrite("  WriteRegStr %s \"${UNINSTALL_KEY}\" \"Publisher\" \"${PRODUCT_PUBLISHER}\"\n", regRoot);
+        if (project.exe.length)
+            sb.formattedWrite("  WriteRegStr %s \"${UNINSTALL_KEY}\" \"DisplayIcon\" \"$INSTDIR\\%s\"\n", regRoot,
+                project.exe.replace("/", `\`));
+        sb.formattedWrite("  WriteRegStr %s \"${UNINSTALL_KEY}\" \"InstallLocation\" \"$INSTDIR\"\n", regRoot);
+        sb.formattedWrite("  WriteRegStr %s \"${UNINSTALL_KEY}\" \"UninstallString\" '\"$INSTDIR\\uninstall.exe\"'\n", regRoot);
+        sb.formattedWrite("  WriteRegStr %s \"${UNINSTALL_KEY}\" \"QuietUninstallString\" '\"$INSTDIR\\uninstall.exe\" /S'\n", regRoot);
+        sb.formattedWrite("  WriteRegDWORD %s \"${UNINSTALL_KEY}\" \"NoModify\" 1\n", regRoot);
+        sb.formattedWrite("  WriteRegDWORD %s \"${UNINSTALL_KEY}\" \"NoRepair\" 1\n", regRoot);
         sb.formattedWrite("  WriteUninstaller \"$INSTDIR\\uninstall.exe\"\n");
         sb.formattedWrite("SectionEnd\n\n");
 
@@ -168,6 +191,12 @@ final class NsisPlugin : InstallerPlugin
                 s.command, scopeArg
             );
         }
+        if (project.exe.length)
+        {
+            sb.formattedWrite("  SetShellVarContext %s\n", isMachine ? "all" : "current");
+            sb.formattedWrite("  Delete \"$SMPROGRAMS\\${PRODUCT_NAME}.lnk\"\n");
+        }
+        sb.formattedWrite("  DeleteRegKey %s \"${UNINSTALL_KEY}\"\n", regRoot);
         sb.formattedWrite("  RMDir /r \"$INSTDIR\"\n");
         sb.formattedWrite("SectionEnd\n");
 
@@ -187,6 +216,18 @@ final class NsisPlugin : InstallerPlugin
             throw new Exception(msg ~ "\nmakensis failed (exit " ~ toStr(r.status) ~ "):\n" ~ r.output);
         return msg ~ "\n" ~ r.output;
     }
+}
+
+
+/// Registry subkey name for the Installed apps entry: the project id, with characters that are
+/// not allowed in a key name replaced. Falls back to the product name.
+private string uninstallKey(const ref InstallerProject project)
+{
+    auto src = project.id.length ? project.id : project.name;
+    string o;
+    foreach (c; src)
+        o ~= (c == '\\' || c == '/' || c == '"' || c == '$') ? '_' : c;
+    return o.length ? o : "ibex-app";
 }
 
 private string toStr(int n)
@@ -228,4 +269,9 @@ unittest
     assert(nsiText.canFind("register-osh-shim.ps1"));
     assert(nsiText.canFind(`Section "Uninstall"`));
     assert(!nsiText.canFind("EnVar::AddValue"));
+    assert(nsiText.canFind(`CreateShortcut "$SMPROGRAMS\${PRODUCT_NAME}.lnk" "$INSTDIR\sample.exe"`));
+    assert(nsiText.canFind(`WriteRegStr HKCU "${UNINSTALL_KEY}" "DisplayName" "${PRODUCT_NAME}"`));
+    assert(nsiText.canFind(`!define PRODUCT_ID "org.devcentr.sample"`));
+    assert(nsiText.canFind(`Delete "$SMPROGRAMS\${PRODUCT_NAME}.lnk"`));
+    assert(nsiText.canFind(`DeleteRegKey HKCU "${UNINSTALL_KEY}"`));
 }

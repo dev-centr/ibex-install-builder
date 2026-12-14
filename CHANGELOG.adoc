@@ -1,5 +1,11 @@
 = Changelog
 
+== 2026-12-14 - NSIS Start menu shortcut and Installed apps entry
+
+* The NSIS plugin now creates a Start menu shortcut to the project `exe` (`$SMPROGRAMS\<product name>.lnk`; per-user for user installs, all users for machine installs).
+* It writes an Installed apps entry under `Software\Microsoft\Windows\CurrentVersion\Uninstall\<project id>`: `HKCU` for user installs, `HKLM` for machine installs. The entry has DisplayName, DisplayVersion, Publisher, DisplayIcon, InstallLocation, UninstallString, QuietUninstallString, NoModify, and NoRepair.
+* The uninstaller deletes the shortcut and the registry entry.
+
 == 2026-12-11 - NSIS uninstaller page
 
 * The NSIS plugin wrote `UninstPage confirm`, which makensis 3 rejects, so no NSIS installer could be built. It now writes `UninstPage uninstConfirm`.
