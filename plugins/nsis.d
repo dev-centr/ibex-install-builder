@@ -1,7 +1,7 @@
 module easyinstaller.plugins.nsis;
 
 import easyinstaller.plugin;
-import easyinstaller.project : InstallerProject, effectiveShims, extra, useLegacyRawPath, wantsStartMenuShortcut;
+import easyinstaller.project : InstallerProject, effectiveShims, extra, startMenuShortcutWarnings, useLegacyRawPath, wantsStartMenuShortcut;
 import easyinstaller.shim_registry : stageOshShimAssets;
 import std.algorithm : canFind;
 import std.array : appender;
@@ -94,6 +94,11 @@ final class NsisPlugin : InstallerPlugin
         }
 
         auto wantShortcut = wantsStartMenuShortcut(project);
+        foreach (warning; startMenuShortcutWarnings(project))
+        {
+            import std.stdio : stderr;
+            stderr.writeln("warning: ", warning);
+        }
         auto sb = appender!string();
         sb.formattedWrite("!define PRODUCT_NAME \"%s\"\n", project.name);
         sb.formattedWrite("!define PRODUCT_VERSION \"%s\"\n", project.version_);
@@ -257,7 +262,7 @@ unittest
     p.version_ = "1.2.3";
     p.publisher = "DevCentr";
     p.exe = "sample.exe";
-    p.startMenuShortcut = "true"; // sample.exe is not on disk, so auto would find no GUI exe
+    p.appKind = "gui";
     p.addToPath = true;
     p.files = ["sample.exe"];
 
@@ -303,7 +308,7 @@ unittest
 
     auto plug = new NsisPlugin();
     auto outDir = buildPath(tmp, "dist");
-    string emit(string exe, string mode)
+    string emit(string exe, string mode, string kind = "")
     {
         InstallerProject p;
         p.rootDir = tmp;
@@ -313,6 +318,7 @@ unittest
         p.publisher = "DevCentr";
         p.exe = exe;
         p.startMenuShortcut = mode;
+        p.appKind = kind;
         p.files = ["*"];
         plug.emitSources(p, outDir);
         return readText(buildPath(outDir, "SampleTool.nsi"));
@@ -321,22 +327,42 @@ unittest
     auto removal = `Delete "$SMPROGRAMS\${PRODUCT_NAME}.lnk"`;
     auto installedApps = `WriteRegStr HKCU "${UNINSTALL_KEY}" "DisplayName"`;
 
-    // auto: GUI exe gets a shortcut, CLI exe and missing exe do not
-    auto t = emit("gui.exe", "auto");
+    // auto follows app-kind: gui gets a shortcut; cli and undeclared do not
+    auto t = emit("gui.exe", "auto", "gui");
     assert(t.canFind(shortcut) && t.canFind(removal));
-    t = emit("cli.exe", "auto");
+    t = emit("cli.exe", "auto", "cli");
     assert(!t.canFind(shortcut) && !t.canFind(removal));
     assert(t.canFind(installedApps));
-    t = emit("", "auto");
+    t = emit("gui.exe", "auto");
+    assert(!t.canFind(shortcut));
+    t = emit("", "auto", "gui");
     assert(!t.canFind(shortcut));
 
-    // true: shortcut even for a CLI exe
-    t = emit("cli.exe", "true");
+    // auto ignores the exe's PE subsystem: a contradiction only warns
+    t = emit("cli.exe", "auto", "gui");
+    assert(t.canFind(shortcut));
+
+    // true: shortcut even for a CLI app
+    t = emit("cli.exe", "true", "cli");
     assert(t.canFind(shortcut) && t.canFind(removal));
 
-    // false: no shortcut even for a GUI exe; Installed apps entry remains
-    t = emit("gui.exe", "false");
+    // false: no shortcut even for a GUI app; Installed apps entry remains
+    t = emit("gui.exe", "false", "gui");
     assert(!t.canFind(shortcut) && !t.canFind(removal));
     assert(t.canFind(installedApps));
     assert(t.canFind(`DeleteRegKey HKCU "${UNINSTALL_KEY}"`));
+
+    // warnings: undeclared app-kind, and app-kind contradicting the exe
+    InstallerProject q;
+    q.rootDir = tmp;
+    q.exe = "gui.exe";
+    assert(startMenuShortcutWarnings(q).length == 1);
+    q.appKind = "gui";
+    assert(startMenuShortcutWarnings(q).length == 0);
+    q.appKind = "cli";
+    assert(startMenuShortcutWarnings(q).length == 1);
+    q.exe = "cli.exe";
+    assert(startMenuShortcutWarnings(q).length == 0);
+    q.appKind = "gui";
+    assert(startMenuShortcutWarnings(q).length == 1);
 }

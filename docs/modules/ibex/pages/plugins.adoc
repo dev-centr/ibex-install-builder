@@ -1,4 +1,4 @@
-﻿= Plugins
+= Plugins
 :description: Built-in installer backends and GUI discovery.
 :navtitle: Plugins
 
@@ -56,13 +56,15 @@ The `nsis` plugin writes an Installed apps entry (the Windows uninstall registry
 |`start-menu-shortcut` |Start menu shortcut
 
 |`auto` (default)
-|Only when the project declares a GUI entry point: `exe` is set and that file is a Windows GUI executable (PE subsystem 2). A console executable (subsystem 3), a missing `exe` file, or no `exe` gets no shortcut, so CLI-only apps get none.
+|Only when `exe` is set and the project declares `app-kind gui`. `app-kind cli` gets no shortcut. With no `app-kind`, `auto` gets no shortcut and the build prints a warning that suggests setting `app-kind`.
 
 |`true`
-|Always, as long as `exe` is set. Use it when the GUI executable is not staged yet at build time, or when a CLI app should still get a shortcut.
+|Always, as long as `exe` is set. Use it when a CLI app should still get a shortcut.
 
 |`false`
 |Never.
 |===
+
+Ibex decides from `app-kind`, not from the executable, because the executable may not be built yet when the installer script is generated, and the same setting has to work for Linux and macOS packages. When the staged `exe` is a Windows executable whose type contradicts `app-kind` (PE subsystem 3, console, marked `gui`; or subsystem 2, GUI, marked `cli`), the build prints a warning and keeps the result that `app-kind` gives.
 
 The Installed apps entry has no toggle and is always written. Every installed app should be removable from Settings > Apps > Installed apps, including CLI-only tools, and the entry is what points Windows at the uninstaller. A shortcut is a convenience; the uninstall entry is how the app gets removed.

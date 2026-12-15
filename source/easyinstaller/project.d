@@ -29,7 +29,8 @@ struct InstallerProject
     string pathMode = "shim"; /// "shim" (SH-15 default), "legacy-path", or "none"
     string shimScope = "user"; /// "user" (%USERPROFILE%\.local\bin) or "machine" (%ProgramData%\osh\bin)
     CliShimSpec[] shims; /// explicit CLI shims; if empty and addToPath && pathMode=="shim", derived from exe/name
-    string startMenuShortcut = "auto"; /// "auto" (shortcut only for a GUI exe), "true", or "false"
+    string appKind; /// "gui", "cli", or "" (not declared); decides `start-menu-shortcut auto`
+    string startMenuShortcut = "auto"; /// "auto" (shortcut only when app-kind is gui), "true", or "false"
     string[string] extras; /// plugin-owned overlay (installer.kdl extras {})
     string rootDir; /// directory containing installer.kdl
 }
@@ -91,41 +92,47 @@ string normalizeStartMenuShortcut(string v) pure @safe
     return "auto";
 }
 
-/// Whether the project declares a GUI entry point: its `exe` is a Windows executable whose PE
-/// optional header has subsystem 2 (Windows GUI). Subsystem 3 is a console (CLI) program.
-/// Returns false when `exe` is empty or the file is missing or not a PE file.
-bool declaresGuiEntryPoint(const ref InstallerProject p)
+/// Normalize `app-kind`: "gui" or "cli"; anything else (including empty) -> "" (not declared).
+string normalizeAppKind(string v) pure @safe
+{
+    auto l = v.strip.toLower;
+    if (l == "gui" || l == "cli")
+        return l;
+    return "";
+}
+
+/// PE subsystem of the project `exe` (2 = Windows GUI, 3 = console), or 0 when `exe` is empty,
+/// missing, or not a PE file. Used only for the build-time app-kind consistency warning.
+ushort exePeSubsystem(const ref InstallerProject p)
 {
     if (!p.exe.length)
-        return false;
+        return 0;
     auto path = buildPath(p.rootDir, p.exe);
     if (!exists(path))
-        path = buildPath(p.rootDir, p.exe);
-    if (!exists(path))
-        return false;
+        return 0;
     try
     {
         import std.stdio : File;
         auto f = File(path, "rb");
         ubyte[64] dos;
         if (f.rawRead(dos[]).length < 64 || dos[0] != 'M' || dos[1] != 'Z')
-            return false;
+            return 0;
         uint pe = dos[0x3c] | (dos[0x3d] << 8) | (dos[0x3e] << 16) | (cast(uint) dos[0x3f] << 24);
         f.seek(pe);
         ubyte[26 + 68] head; // PE signature (4) + COFF header (20) + optional header up to Subsystem (offset 68, 2 bytes)
         if (f.rawRead(head[]).length < head.length)
-            return false;
+            return 0;
         if (head[0] != 'P' || head[1] != 'E' || head[2] != 0 || head[3] != 0)
-            return false;
-        ushort subsystem = cast(ushort)(head[24 + 68] | (head[24 + 69] << 8));
-        return subsystem == 2;
+            return 0;
+        return cast(ushort)(head[24 + 68] | (head[24 + 69] << 8));
     }
     catch (Exception)
-        return false;
+        return 0;
 }
 
 /// Whether an installer should create a Start menu shortcut for this project.
-/// `start-menu-shortcut true` always (when `exe` is set), `false` never, `auto` only for a GUI entry point.
+/// `start-menu-shortcut true` always (when `exe` is set), `false` never, `auto` only when
+/// `app-kind gui` is declared. The executable itself is never inspected to decide.
 bool wantsStartMenuShortcut(const ref InstallerProject p)
 {
     if (!p.exe.length)
@@ -135,7 +142,26 @@ bool wantsStartMenuShortcut(const ref InstallerProject p)
         return true;
     if (mode == "false")
         return false;
-    return declaresGuiEntryPoint(p);
+    return normalizeAppKind(p.appKind) == "gui";
+}
+
+/// Build-time warnings about the Start menu shortcut decision: `auto` with no `app-kind`, or an
+/// `app-kind` that contradicts the staged Windows executable. Warnings never change the decision.
+string[] startMenuShortcutWarnings(const ref InstallerProject p)
+{
+    string[] w;
+    if (!p.exe.length)
+        return w;
+    auto kind = normalizeAppKind(p.appKind);
+    auto mode = normalizeStartMenuShortcut(p.startMenuShortcut);
+    if (!kind.length && mode == "auto")
+        w ~= "installer.kdl sets no app-kind, so start-menu-shortcut auto creates no Start menu shortcut. Set app-kind gui (shortcut) or app-kind cli (none).";
+    auto subsystem = exePeSubsystem(p);
+    if (kind == "gui" && subsystem == 3)
+        w ~= "app-kind is gui, but " ~ p.exe ~ " is a console (CLI) executable.";
+    else if (kind == "cli" && subsystem == 2)
+        w ~= "app-kind is cli, but " ~ p.exe ~ " is a Windows GUI executable.";
+    return w;
 }
 
 string extra(const ref InstallerProject p, string key, string fallback = "")
@@ -195,6 +221,8 @@ string toKdl(const ref InstallerProject p)
     if (p.exe.length)
         lines ~= `    exe "` ~ escapeKdlStr(p.exe) ~ `"`;
     lines ~= `    add-to-path ` ~ (p.addToPath ? "true" : "false");
+    if (normalizeAppKind(p.appKind).length)
+        lines ~= `    app-kind ` ~ normalizeAppKind(p.appKind);
     if (p.startMenuShortcut.length && p.startMenuShortcut != "auto")
         lines ~= `    start-menu-shortcut ` ~ p.startMenuShortcut;
     lines ~= `    path-mode "` ~ escapeKdlStr(p.pathMode.length ? p.pathMode : "shim") ~ `"`;
@@ -306,6 +334,8 @@ InstallerProject parseKdl(string text, string rootDir)
             p.pathMode = extractQuoted(line["path-mode ".length .. $]).toLower;
         else if (line.startsWith("shim-scope "))
             p.shimScope = extractQuoted(line["shim-scope ".length .. $]).toLower;
+        else if (line.startsWith("app-kind "))
+            p.appKind = normalizeAppKind(extractQuoted(line["app-kind ".length .. $]));
         else if (line.startsWith("start-menu-shortcut "))
             p.startMenuShortcut = normalizeStartMenuShortcut(extractQuoted(line["start-menu-shortcut ".length .. $]));
     }
@@ -484,4 +514,31 @@ unittest
     w.name = "Demo";
     w.startMenuShortcut = "false";
     assert(parseKdl(toKdl(w), ".").startMenuShortcut == "false");
+
+    // app-kind: gui, cli, or not declared
+    assert(parseKdl(base ~ "}\n", ".").appKind == "");
+    assert(parseKdl(base ~ "  app-kind gui\n}\n", ".").appKind == "gui");
+    assert(parseKdl(base ~ "  app-kind \"cli\"\n}\n", ".").appKind == "cli");
+    assert(parseKdl(base ~ "  app-kind bogus\n}\n", ".").appKind == "");
+    w.appKind = "gui";
+    assert(parseKdl(toKdl(w), ".").appKind == "gui");
+
+    // auto follows app-kind; the exe is never inspected for the decision
+    InstallerProject s;
+    s.exe = "demo.exe";
+    assert(!wantsStartMenuShortcut(s));
+    assert(startMenuShortcutWarnings(s).length == 1);
+    s.appKind = "gui";
+    assert(wantsStartMenuShortcut(s));
+    assert(startMenuShortcutWarnings(s).length == 0);
+    s.appKind = "cli";
+    assert(!wantsStartMenuShortcut(s));
+    s.startMenuShortcut = "true";
+    assert(wantsStartMenuShortcut(s));
+    s.appKind = "gui";
+    s.startMenuShortcut = "false";
+    assert(!wantsStartMenuShortcut(s));
+    s.exe = "";
+    s.startMenuShortcut = "true";
+    assert(!wantsStartMenuShortcut(s));
 }

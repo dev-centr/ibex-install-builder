@@ -1,5 +1,12 @@
 = Changelog
 
+== 2026-12-15 - `app-kind` decides the Start menu shortcut
+
+* Added `app-kind gui` or `app-kind cli` to `installer.kdl`. It declares whether the project's `exe` is a GUI app or a command-line tool.
+* `start-menu-shortcut auto` now creates the NSIS Start menu shortcut only when `app-kind` is `gui`. Ibex no longer reads the executable to decide, so the result no longer depends on whether the `exe` was built before the installer script was generated, and the same setting can serve Linux and macOS packages.
+* With no `app-kind`, `auto` creates no shortcut and the build prints a warning that suggests setting `app-kind`.
+* When the staged `exe` is a Windows executable whose type contradicts `app-kind` (a console program marked `gui`, or a GUI program marked `cli`), the build prints a warning. The warning does not change the result.
+
 == 2026-12-14 - `start-menu-shortcut` setting
 
 * Added `start-menu-shortcut` to `installer.kdl`: `auto` (default), `true`, or `false`.
