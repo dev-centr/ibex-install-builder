@@ -49,4 +49,20 @@ Builtin plugin ids uil and install-coordinator emit Unity Install Layout manifes
 
 == NSIS shortcuts and Installed apps entry
 
-The `nsis` plugin creates a Start menu shortcut to the project `exe` and writes an Installed apps entry (the Windows uninstall registry key, `HKCU` for user installs and `HKLM` for machine installs) named after the project `id`. The generated uninstaller removes both. Projects without an `exe` get the Installed apps entry but no shortcut.
+The `nsis` plugin writes an Installed apps entry (the Windows uninstall registry key, `HKCU` for user installs and `HKLM` for machine installs) named after the project `id`, and, depending on `start-menu-shortcut`, a Start menu shortcut to the project `exe`. The generated uninstaller removes both.
+
+[cols="1,3"]
+|===
+|`start-menu-shortcut` |Start menu shortcut
+
+|`auto` (default)
+|Only when the project declares a GUI entry point: `exe` is set and that file is a Windows GUI executable (PE subsystem 2). A console executable (subsystem 3), a missing `exe` file, or no `exe` gets no shortcut, so CLI-only apps get none.
+
+|`true`
+|Always, as long as `exe` is set. Use it when the GUI executable is not staged yet at build time, or when a CLI app should still get a shortcut.
+
+|`false`
+|Never.
+|===
+
+The Installed apps entry has no toggle and is always written. Every installed app should be removable from Settings > Apps > Installed apps, including CLI-only tools, and the entry is what points Windows at the uninstaller. A shortcut is a convenience; the uninstall entry is how the app gets removed.

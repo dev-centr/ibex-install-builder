@@ -1,5 +1,12 @@
 = Changelog
 
+== 2026-12-14 - `start-menu-shortcut` setting
+
+* Added `start-menu-shortcut` to `installer.kdl`: `auto` (default), `true`, or `false`.
+* `auto` creates the NSIS Start menu shortcut only when the project declares a GUI entry point, meaning `exe` is a Windows GUI executable (PE subsystem 2). CLI-only apps get no shortcut.
+* `true` always creates the shortcut when `exe` is set; `false` never creates it.
+* The Installed apps entry is still always written, so every installed app can be uninstalled from Settings.
+
 == 2026-12-14 - NSIS Start menu shortcut and Installed apps entry
 
 * The NSIS plugin now creates a Start menu shortcut to the project `exe` (`$SMPROGRAMS\<product name>.lnk`; per-user for user installs, all users for machine installs).

@@ -29,6 +29,7 @@ struct InstallerProject
     string pathMode = "shim"; /// "shim" (SH-15 default), "legacy-path", or "none"
     string shimScope = "user"; /// "user" (%USERPROFILE%\.local\bin) or "machine" (%ProgramData%\osh\bin)
     CliShimSpec[] shims; /// explicit CLI shims; if empty and addToPath && pathMode=="shim", derived from exe/name
+    string startMenuShortcut = "auto"; /// "auto" (shortcut only for a GUI exe), "true", or "false"
     string[string] extras; /// plugin-owned overlay (installer.kdl extras {})
     string rootDir; /// directory containing installer.kdl
 }
@@ -77,6 +78,64 @@ private string canonicalCmdFromExe(string exeOrName)
 private bool endsWith(string s, string suffix) pure @safe
 {
     return s.length >= suffix.length && s[$ - suffix.length .. $] == suffix;
+}
+
+/// Normalize `start-menu-shortcut`: true/yes/1 -> "true", false/no/0 -> "false", anything else -> "auto".
+string normalizeStartMenuShortcut(string v) pure @safe
+{
+    auto l = v.strip.toLower;
+    if (l == "true" || l == "yes" || l == "1")
+        return "true";
+    if (l == "false" || l == "no" || l == "0")
+        return "false";
+    return "auto";
+}
+
+/// Whether the project declares a GUI entry point: its `exe` is a Windows executable whose PE
+/// optional header has subsystem 2 (Windows GUI). Subsystem 3 is a console (CLI) program.
+/// Returns false when `exe` is empty or the file is missing or not a PE file.
+bool declaresGuiEntryPoint(const ref InstallerProject p)
+{
+    if (!p.exe.length)
+        return false;
+    auto path = buildPath(p.rootDir, p.exe);
+    if (!exists(path))
+        path = buildPath(p.rootDir, p.exe);
+    if (!exists(path))
+        return false;
+    try
+    {
+        import std.stdio : File;
+        auto f = File(path, "rb");
+        ubyte[64] dos;
+        if (f.rawRead(dos[]).length < 64 || dos[0] != 'M' || dos[1] != 'Z')
+            return false;
+        uint pe = dos[0x3c] | (dos[0x3d] << 8) | (dos[0x3e] << 16) | (cast(uint) dos[0x3f] << 24);
+        f.seek(pe);
+        ubyte[26 + 68] head; // PE signature (4) + COFF header (20) + optional header up to Subsystem (offset 68, 2 bytes)
+        if (f.rawRead(head[]).length < head.length)
+            return false;
+        if (head[0] != 'P' || head[1] != 'E' || head[2] != 0 || head[3] != 0)
+            return false;
+        ushort subsystem = cast(ushort)(head[24 + 68] | (head[24 + 69] << 8));
+        return subsystem == 2;
+    }
+    catch (Exception)
+        return false;
+}
+
+/// Whether an installer should create a Start menu shortcut for this project.
+/// `start-menu-shortcut true` always (when `exe` is set), `false` never, `auto` only for a GUI entry point.
+bool wantsStartMenuShortcut(const ref InstallerProject p)
+{
+    if (!p.exe.length)
+        return false;
+    auto mode = normalizeStartMenuShortcut(p.startMenuShortcut);
+    if (mode == "true")
+        return true;
+    if (mode == "false")
+        return false;
+    return declaresGuiEntryPoint(p);
 }
 
 string extra(const ref InstallerProject p, string key, string fallback = "")
@@ -136,6 +195,8 @@ string toKdl(const ref InstallerProject p)
     if (p.exe.length)
         lines ~= `    exe "` ~ escapeKdlStr(p.exe) ~ `"`;
     lines ~= `    add-to-path ` ~ (p.addToPath ? "true" : "false");
+    if (p.startMenuShortcut.length && p.startMenuShortcut != "auto")
+        lines ~= `    start-menu-shortcut ` ~ p.startMenuShortcut;
     lines ~= `    path-mode "` ~ escapeKdlStr(p.pathMode.length ? p.pathMode : "shim") ~ `"`;
     if (p.shimScope.length && p.shimScope != "user")
         lines ~= `    shim-scope "` ~ escapeKdlStr(p.shimScope) ~ `"`;
@@ -245,6 +306,8 @@ InstallerProject parseKdl(string text, string rootDir)
             p.pathMode = extractQuoted(line["path-mode ".length .. $]).toLower;
         else if (line.startsWith("shim-scope "))
             p.shimScope = extractQuoted(line["shim-scope ".length .. $]).toLower;
+        else if (line.startsWith("start-menu-shortcut "))
+            p.startMenuShortcut = normalizeStartMenuShortcut(extractQuoted(line["start-menu-shortcut ".length .. $]));
     }
     p.rootDir = absolutePath(rootDir);
     if (!p.files.length)
@@ -408,4 +471,17 @@ unittest
     autoShim.pathMode = "legacy-path";
     assert(effectiveShims(autoShim).length == 0);
     assert(useLegacyRawPath(autoShim));
+}
+
+unittest
+{
+    auto base = "installer {\n  name `\"`Demo`\"`\n  exe `\"`demo.exe`\"`\n";
+    assert(parseKdl(base ~ "}\n", ".").startMenuShortcut == "auto");
+    assert(parseKdl(base ~ "  start-menu-shortcut false\n}\n", ".").startMenuShortcut == "false");
+    assert(parseKdl(base ~ "  start-menu-shortcut true\n}\n", ".").startMenuShortcut == "true");
+    assert(parseKdl(base ~ "  start-menu-shortcut auto\n}\n", ".").startMenuShortcut == "auto");
+    InstallerProject w;
+    w.name = "Demo";
+    w.startMenuShortcut = "false";
+    assert(parseKdl(toKdl(w), ".").startMenuShortcut == "false");
 }

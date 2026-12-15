@@ -1,7 +1,7 @@
 module easyinstaller.plugins.nsis;
 
 import easyinstaller.plugin;
-import easyinstaller.project : InstallerProject, effectiveShims, extra, useLegacyRawPath;
+import easyinstaller.project : InstallerProject, effectiveShims, extra, useLegacyRawPath, wantsStartMenuShortcut;
 import easyinstaller.shim_registry : stageOshShimAssets;
 import std.algorithm : canFind;
 import std.array : appender;
@@ -93,6 +93,7 @@ final class NsisPlugin : InstallerPlugin
             stageOshShimAssets(outDir, shims[0].command, project.id);
         }
 
+        auto wantShortcut = wantsStartMenuShortcut(project);
         auto sb = appender!string();
         sb.formattedWrite("!define PRODUCT_NAME \"%s\"\n", project.name);
         sb.formattedWrite("!define PRODUCT_VERSION \"%s\"\n", project.version_);
@@ -160,7 +161,7 @@ final class NsisPlugin : InstallerPlugin
             sb.formattedWrite("  ExecWait '\"$SYSDIR\\WindowsPowerShell\\v1.0\\powershell.exe\" -NoProfile -ExecutionPolicy Bypass -Command \"$k=[Microsoft.Win32.Registry]::CurrentUser.OpenSubKey(''Environment'',$true); $t=$k.GetValueKind(''Path''); $v=[string]$k.GetValue(''Path'','''',[Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames); if (($v -split '';'') -notcontains ''$INSTDIR'') { $k.SetValue(''Path'', ($v.TrimEnd('';'')+'';$INSTDIR''), $t) }; $k.Close()\"'\n");
         }
 
-        if (project.exe.length)
+        if (wantShortcut)
         {
             sb.formattedWrite("\n  ; Start menu shortcut\n");
             sb.formattedWrite("  SetShellVarContext %s\n", isMachine ? "all" : "current");
@@ -191,7 +192,7 @@ final class NsisPlugin : InstallerPlugin
                 s.command, scopeArg
             );
         }
-        if (project.exe.length)
+        if (wantShortcut)
         {
             sb.formattedWrite("  SetShellVarContext %s\n", isMachine ? "all" : "current");
             sb.formattedWrite("  Delete \"$SMPROGRAMS\\${PRODUCT_NAME}.lnk\"\n");
@@ -256,6 +257,7 @@ unittest
     p.version_ = "1.2.3";
     p.publisher = "DevCentr";
     p.exe = "sample.exe";
+    p.startMenuShortcut = "true"; // sample.exe is not on disk, so auto would find no GUI exe
     p.addToPath = true;
     p.files = ["sample.exe"];
 
@@ -274,4 +276,67 @@ unittest
     assert(nsiText.canFind(`!define PRODUCT_ID "org.devcentr.sample"`));
     assert(nsiText.canFind(`Delete "$SMPROGRAMS\${PRODUCT_NAME}.lnk"`));
     assert(nsiText.canFind(`DeleteRegKey HKCU "${UNINSTALL_KEY}"`));
+}
+
+unittest
+{
+    // start-menu-shortcut: auto (default), true, false.
+    import std.file : readText, rmdirRecurse, tempDir, write;
+    auto tmp = buildPath(tempDir(), "ibex-nsis-shortcut-test");
+    if (exists(tmp)) rmdirRecurse(tmp);
+    mkdirRecurse(tmp);
+    scope (exit) if (exists(tmp)) rmdirRecurse(tmp);
+
+    ubyte[] fakePe(ushort subsystem)
+    {
+        auto b = new ubyte[0x200];
+        b[0] = 'M'; b[1] = 'Z';
+        b[0x3c] = 0x80; // e_lfanew
+        b[0x80] = 'P'; b[0x81] = 'E';
+        auto off = 0x80 + 24 + 68;
+        b[off] = cast(ubyte)(subsystem & 0xff);
+        b[off + 1] = cast(ubyte)(subsystem >> 8);
+        return b;
+    }
+    write(buildPath(tmp, "gui.exe"), fakePe(2));
+    write(buildPath(tmp, "cli.exe"), fakePe(3));
+
+    auto plug = new NsisPlugin();
+    auto outDir = buildPath(tmp, "dist");
+    string emit(string exe, string mode)
+    {
+        InstallerProject p;
+        p.rootDir = tmp;
+        p.name = "SampleTool";
+        p.id = "org.devcentr.sample";
+        p.version_ = "1.0.0";
+        p.publisher = "DevCentr";
+        p.exe = exe;
+        p.startMenuShortcut = mode;
+        p.files = ["*"];
+        plug.emitSources(p, outDir);
+        return readText(buildPath(outDir, "SampleTool.nsi"));
+    }
+    auto shortcut = `CreateShortcut "$SMPROGRAMS\${PRODUCT_NAME}.lnk"`;
+    auto removal = `Delete "$SMPROGRAMS\${PRODUCT_NAME}.lnk"`;
+    auto installedApps = `WriteRegStr HKCU "${UNINSTALL_KEY}" "DisplayName"`;
+
+    // auto: GUI exe gets a shortcut, CLI exe and missing exe do not
+    auto t = emit("gui.exe", "auto");
+    assert(t.canFind(shortcut) && t.canFind(removal));
+    t = emit("cli.exe", "auto");
+    assert(!t.canFind(shortcut) && !t.canFind(removal));
+    assert(t.canFind(installedApps));
+    t = emit("", "auto");
+    assert(!t.canFind(shortcut));
+
+    // true: shortcut even for a CLI exe
+    t = emit("cli.exe", "true");
+    assert(t.canFind(shortcut) && t.canFind(removal));
+
+    // false: no shortcut even for a GUI exe; Installed apps entry remains
+    t = emit("gui.exe", "false");
+    assert(!t.canFind(shortcut) && !t.canFind(removal));
+    assert(t.canFind(installedApps));
+    assert(t.canFind(`DeleteRegKey HKCU "${UNINSTALL_KEY}"`));
 }

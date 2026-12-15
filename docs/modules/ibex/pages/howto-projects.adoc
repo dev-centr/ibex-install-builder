@@ -17,6 +17,9 @@ This writes `installer.kdl`, `contract.kdl`, and a short `INSTALLER.adoc`.
 
 Set `name`, `version`, `id`, `publisher`, `plugin`, optional `exe`, `add-to-path`, `files`, and plugin-owned `extras { }` (see xref:howto-plugin-tools.adoc[plugin tools]).
 
+Optional `start-menu-shortcut` (NSIS) is `auto` (default), `true`, or `false`. `auto` creates the Start menu shortcut only when `exe` is a Windows GUI executable, so CLI-only apps get none; `true` and `false` override that. The Installed apps entry is always written. See xref:plugins.adoc[Plugins].
+
+
 == Build
 
 [source,bash]
