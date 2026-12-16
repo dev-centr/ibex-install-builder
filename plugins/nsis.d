@@ -94,6 +94,8 @@ final class NsisPlugin : InstallerPlugin
         }
 
         auto wantShortcut = wantsStartMenuShortcut(project);
+        auto smName = extra(project, "startMenuName", "${PRODUCT_NAME}");
+        auto smComment = extra(project, "startMenuComment", "");
         foreach (warning; startMenuShortcutWarnings(project))
         {
             import std.stdio : stderr;
@@ -170,8 +172,13 @@ final class NsisPlugin : InstallerPlugin
         {
             sb.formattedWrite("\n  ; Start menu shortcut\n");
             sb.formattedWrite("  SetShellVarContext %s\n", isMachine ? "all" : "current");
-            sb.formattedWrite("  CreateShortcut \"$SMPROGRAMS\\${PRODUCT_NAME}.lnk\" \"$INSTDIR\\%s\" \"\" \"$INSTDIR\\%s\" 0\n",
-                project.exe.replace("/", `\`), project.exe.replace("/", `\`));
+            if (smComment.length)
+                sb.formattedWrite(
+                    "  CreateShortcut \"$SMPROGRAMS\\%s.lnk\" \"$INSTDIR\\%s\" \"\" \"$INSTDIR\\%s\" 0 SW_SHOWNORMAL \"\" \"%s\"\n",
+                    smName, project.exe.replace("/", `\`), project.exe.replace("/", `\`), smComment);
+            else
+                sb.formattedWrite("  CreateShortcut \"$SMPROGRAMS\\%s.lnk\" \"$INSTDIR\\%s\" \"\" \"$INSTDIR\\%s\" 0\n",
+                    smName, project.exe.replace("/", `\`), project.exe.replace("/", `\`));
         }
 
         sb.formattedWrite("\n  ; Installed apps entry (Settings > Apps > Installed apps, and Programs and Features)\n");
@@ -200,7 +207,7 @@ final class NsisPlugin : InstallerPlugin
         if (wantShortcut)
         {
             sb.formattedWrite("  SetShellVarContext %s\n", isMachine ? "all" : "current");
-            sb.formattedWrite("  Delete \"$SMPROGRAMS\\${PRODUCT_NAME}.lnk\"\n");
+            sb.formattedWrite("  Delete \"$SMPROGRAMS\\%s.lnk\"\n", smName);
         }
         sb.formattedWrite("  DeleteRegKey %s \"${UNINSTALL_KEY}\"\n", regRoot);
         sb.formattedWrite("  RMDir /r \"$INSTDIR\"\n");
