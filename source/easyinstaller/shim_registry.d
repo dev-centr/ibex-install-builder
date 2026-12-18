@@ -862,10 +862,10 @@ Source: "osh-shim.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "register-osh-shim.ps1"; DestDir: "{app}"; Flags: ignoreversion
 
 [Run]
-Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -File ""{app}\register-osh-shim.ps1"" -Action Register -Command ""%s"" -TargetExe ""{app}\%s.exe"" -StubExe ""{app}\osh-shim.exe"" -Owner ""inno"" -Package ""%s"" -Scope User"; Flags: runhidden waituntilterminated
+Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "-NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File ""{app}\register-osh-shim.ps1"" -Action Register -Command ""%s"" -TargetExe ""{app}\%s.exe"" -StubExe ""{app}\osh-shim.exe"" -Owner ""inno"" -Package ""%s"" -Scope User"; Flags: runhidden waituntilterminated
 
 [UninstallRun]
-Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -File ""{app}\register-osh-shim.ps1"" -Action Unregister -Command ""%s"" -Owner ""inno"" -Scope User"; Flags: runhidden waituntilterminated; RunOnceId: "UnregisterOshShim_%s"
+Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "-NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File ""{app}\register-osh-shim.ps1"" -Action Unregister -Command ""%s"" -Owner ""inno"" -Scope User"; Flags: runhidden waituntilterminated; RunOnceId: "UnregisterOshShim_%s"
 TMPL", commandName, commandName, commandName, pkgName, commandName, commandName);
     }
     if (f == "nsis")
@@ -875,11 +875,11 @@ TMPL", commandName, commandName, commandName, pkgName, commandName, commandName)
 ; Registers '%s' via %%USERPROFILE%%\.local\bin without mutating PATH per app.
 ; Ship osh-shim.exe and register-osh-shim.ps1 (generated via `ibex shim emit-template pwsh`) in $INSTDIR.
 !macro RegisterOshShim CMD TARGET_EXE PKG_ID SCOPE
-  ExecWait '"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -ExecutionPolicy Bypass -File "$INSTDIR\register-osh-shim.ps1" -Action Register -Command "${CMD}" -TargetExe "${TARGET_EXE}" -StubExe "$INSTDIR\osh-shim.exe" -Owner "nsis" -Package "${PKG_ID}" -Scope ${SCOPE}'
+  nsExec::Exec '"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File "$INSTDIR\register-osh-shim.ps1" -Action Register -Command "${CMD}" -TargetExe "${TARGET_EXE}" -StubExe "$INSTDIR\osh-shim.exe" -Owner "nsis" -Package "${PKG_ID}" -Scope ${SCOPE}'
 !macroend
 
 !macro UnregisterOshShim CMD SCOPE
-  ExecWait '"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -ExecutionPolicy Bypass -File "$INSTDIR\register-osh-shim.ps1" -Action Unregister -Command "${CMD}" -Owner "nsis" -Scope ${SCOPE}'
+  nsExec::Exec '"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File "$INSTDIR\register-osh-shim.ps1" -Action Unregister -Command "${CMD}" -Owner "nsis" -Scope ${SCOPE}'
 !macroend
 
 ; Install usage:   !insertmacro RegisterOshShim "%s" "$INSTDIR\%s.exe" "%s" "User"
@@ -899,13 +899,13 @@ TMPL", commandName, commandName, commandName, pkgName, commandName);
                   Execute="deferred"
                   Impersonate="no"
                   Return="ignore"
-                  ExeCommand="powershell.exe -NoProfile -ExecutionPolicy Bypass -File &quot;[INSTALLDIR]register-osh-shim.ps1&quot; -Action Register -Command &quot;%s&quot; -TargetExe &quot;[INSTALLDIR]%s.exe&quot; -StubExe &quot;[INSTALLDIR]osh-shim.exe&quot; -Owner &quot;msi&quot; -Package &quot;%s&quot; -Scope Machine" />
+                  ExeCommand="powershell.exe -NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File &quot;[INSTALLDIR]register-osh-shim.ps1&quot; -Action Register -Command &quot;%s&quot; -TargetExe &quot;[INSTALLDIR]%s.exe&quot; -StubExe &quot;[INSTALLDIR]osh-shim.exe&quot; -Owner &quot;msi&quot; -Package &quot;%s&quot; -Scope Machine" />
     <CustomAction Id="UnregisterOshShim_%s"
                   Directory="INSTALLDIR"
                   Execute="deferred"
                   Impersonate="no"
                   Return="ignore"
-                  ExeCommand="powershell.exe -NoProfile -ExecutionPolicy Bypass -File &quot;[INSTALLDIR]register-osh-shim.ps1&quot; -Action Unregister -Command &quot;%s&quot; -Owner &quot;msi&quot; -Scope Machine" />
+                  ExeCommand="powershell.exe -NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File &quot;[INSTALLDIR]register-osh-shim.ps1&quot; -Action Unregister -Command &quot;%s&quot; -Owner &quot;msi&quot; -Scope Machine" />
     <InstallExecuteSequence>
       <Custom Action="RegisterOshShim_%s" After="InstallFiles">NOT REMOVE</Custom>
       <Custom Action="UnregisterOshShim_%s" Before="RemoveFiles">REMOVE="ALL"</Custom>

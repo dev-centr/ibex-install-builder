@@ -250,11 +250,11 @@ abstract class MsiGeneratorBackedPlugin : InstallerPlugin
             auto targetWin = s.target.replace("/", `\`);
             auto imp = (scopeArg == "Machine") ? "no" : "yes";
             sb.formattedWrite(
-                "    <CustomAction Id=\"RegisterOshShim_%s\" Directory=\"INSTALLDIR\" Execute=\"deferred\" Impersonate=\"%s\" Return=\"ignore\" ExeCommand=\"powershell.exe -NoProfile -ExecutionPolicy Bypass -File &quot;[INSTALLDIR]register-osh-shim.ps1&quot; -Action Register -Command &quot;%s&quot; -TargetExe &quot;[INSTALLDIR]%s&quot; -StubExe &quot;[INSTALLDIR]osh-shim.exe&quot; -Owner &quot;ibex&quot; -Package &quot;%s&quot; -PackageVersion &quot;%s&quot; -Scope %s\" />\n",
+                "    <CustomAction Id=\"RegisterOshShim_%s\" Directory=\"INSTALLDIR\" Execute=\"deferred\" Impersonate=\"%s\" Return=\"ignore\" ExeCommand=\"powershell.exe -NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File &quot;[INSTALLDIR]register-osh-shim.ps1&quot; -Action Register -Command &quot;%s&quot; -TargetExe &quot;[INSTALLDIR]%s&quot; -StubExe &quot;[INSTALLDIR]osh-shim.exe&quot; -Owner &quot;ibex&quot; -Package &quot;%s&quot; -PackageVersion &quot;%s&quot; -Scope %s\" />\n",
                 s.command, imp, s.command, targetWin, project.id, project.version_, scopeArg
             );
             sb.formattedWrite(
-                "    <CustomAction Id=\"UnregisterOshShim_%s\" Directory=\"INSTALLDIR\" Execute=\"deferred\" Impersonate=\"%s\" Return=\"ignore\" ExeCommand=\"powershell.exe -NoProfile -ExecutionPolicy Bypass -File &quot;[INSTALLDIR]register-osh-shim.ps1&quot; -Action Unregister -Command &quot;%s&quot; -Owner &quot;ibex&quot; -Scope %s\" />\n",
+                "    <CustomAction Id=\"UnregisterOshShim_%s\" Directory=\"INSTALLDIR\" Execute=\"deferred\" Impersonate=\"%s\" Return=\"ignore\" ExeCommand=\"powershell.exe -NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File &quot;[INSTALLDIR]register-osh-shim.ps1&quot; -Action Unregister -Command &quot;%s&quot; -Owner &quot;ibex&quot; -Scope %s\" />\n",
                 s.command, imp, s.command, scopeArg
             );
         }

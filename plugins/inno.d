@@ -144,7 +144,7 @@ final class InnoPlugin : InstallerPlugin
             {
                 auto targetWin = s.target.replace("/", `\`);
                 sb.formattedWrite(
-                    "Filename: \"{sys}\\WindowsPowerShell\\v1.0\\powershell.exe\"; Parameters: \"-NoProfile -ExecutionPolicy Bypass -File \"\"{app}\\register-osh-shim.ps1\"\" -Action Register -Command \"\"%s\"\" -TargetExe \"\"{app}\\%s\"\" -StubExe \"\"{app}\\osh-shim.exe\"\" -Owner \"\"ibex\"\" -Package \"\"%s\"\" -PackageVersion \"\"%s\"\" -Scope %s\"; Flags: runhidden waituntilterminated\n",
+                    "Filename: \"{sys}\\WindowsPowerShell\\v1.0\\powershell.exe\"; Parameters: \"-NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File \"\"{app}\\register-osh-shim.ps1\"\" -Action Register -Command \"\"%s\"\" -TargetExe \"\"{app}\\%s\"\" -StubExe \"\"{app}\\osh-shim.exe\"\" -Owner \"\"ibex\"\" -Package \"\"%s\"\" -PackageVersion \"\"%s\"\" -Scope %s\"; Flags: runhidden waituntilterminated\n",
                     s.command, targetWin, project.id, project.version_, scopeArg
                 );
             }
@@ -153,7 +153,7 @@ final class InnoPlugin : InstallerPlugin
             foreach (s; shims)
             {
                 sb.formattedWrite(
-                    "Filename: \"{sys}\\WindowsPowerShell\\v1.0\\powershell.exe\"; Parameters: \"-NoProfile -ExecutionPolicy Bypass -File \"\"{app}\\register-osh-shim.ps1\"\" -Action Unregister -Command \"\"%s\"\" -Owner \"\"ibex\"\" -Scope %s\"; Flags: runhidden waituntilterminated; RunOnceId: \"UnregisterOshShim_%s\"\n",
+                    "Filename: \"{sys}\\WindowsPowerShell\\v1.0\\powershell.exe\"; Parameters: \"-NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File \"\"{app}\\register-osh-shim.ps1\"\" -Action Unregister -Command \"\"%s\"\" -Owner \"\"ibex\"\" -Scope %s\"; Flags: runhidden waituntilterminated; RunOnceId: \"UnregisterOshShim_%s\"\n",
                     s.command, scopeArg, s.command
                 );
             }

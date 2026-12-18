@@ -8,7 +8,7 @@ import std.array : appender;
 import std.file : exists, isDir, mkdirRecurse, write;
 import std.format : formattedWrite;
 import std.path : buildPath, dirName;
-import std.process : executeShell;
+import std.process : Config, executeShell;
 import std.string : replace, toLower;
 
 final class NsisPlugin : InstallerPlugin
@@ -156,7 +156,7 @@ final class NsisPlugin : InstallerPlugin
             {
                 auto targetWin = s.target.replace("/", `\`);
                 sb.formattedWrite(
-                    "  ExecWait '\"$SYSDIR\\WindowsPowerShell\\v1.0\\powershell.exe\" -NoProfile -ExecutionPolicy Bypass -File \"$INSTDIR\\register-osh-shim.ps1\" -Action Register -Command \"%s\" -TargetExe \"$INSTDIR\\%s\" -StubExe \"$INSTDIR\\osh-shim.exe\" -Owner \"ibex\" -Package \"%s\" -PackageVersion \"${PRODUCT_VERSION}\" -Scope %s'\n",
+                    "  nsExec::Exec '\"$SYSDIR\\WindowsPowerShell\\v1.0\\powershell.exe\" -NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File \"$INSTDIR\\register-osh-shim.ps1\" -Action Register -Command \"%s\" -TargetExe \"$INSTDIR\\%s\" -StubExe \"$INSTDIR\\osh-shim.exe\" -Owner \"ibex\" -Package \"%s\" -PackageVersion \"${PRODUCT_VERSION}\" -Scope %s'\n",
                     s.command, targetWin, project.id, scopeArg
                 );
             }
@@ -165,7 +165,7 @@ final class NsisPlugin : InstallerPlugin
         {
             // Explicit SH-15 legacy escape hatch (path-mode "legacy-path") without third-party EnVar plugin.
             sb.formattedWrite("  ; Legacy PATH append (path-mode=legacy-path)\n");
-            sb.formattedWrite("  ExecWait '\"$SYSDIR\\WindowsPowerShell\\v1.0\\powershell.exe\" -NoProfile -ExecutionPolicy Bypass -Command \"$k=[Microsoft.Win32.Registry]::CurrentUser.OpenSubKey(''Environment'',$true); $t=$k.GetValueKind(''Path''); $v=[string]$k.GetValue(''Path'','''',[Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames); if (($v -split '';'') -notcontains ''$INSTDIR'') { $k.SetValue(''Path'', ($v.TrimEnd('';'')+'';$INSTDIR''), $t) }; $k.Close()\"'\n");
+            sb.formattedWrite("  nsExec::Exec '\"$SYSDIR\\WindowsPowerShell\\v1.0\\powershell.exe\" -NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -Command \"$k=[Microsoft.Win32.Registry]::CurrentUser.OpenSubKey(''Environment'',$true); $t=$k.GetValueKind(''Path''); $v=[string]$k.GetValue(''Path'','''',[Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames); if (($v -split '';'') -notcontains ''$INSTDIR'') { $k.SetValue(''Path'', ($v.TrimEnd('';'')+'';$INSTDIR''), $t) }; $k.Close()\"'\n");
         }
 
         if (wantShortcut)
@@ -200,7 +200,7 @@ final class NsisPlugin : InstallerPlugin
         foreach (s; shims)
         {
             sb.formattedWrite(
-                "  ExecWait '\"$SYSDIR\\WindowsPowerShell\\v1.0\\powershell.exe\" -NoProfile -ExecutionPolicy Bypass -File \"$INSTDIR\\register-osh-shim.ps1\" -Action Unregister -Command \"%s\" -Owner \"ibex\" -Scope %s'\n",
+                "  nsExec::Exec '\"$SYSDIR\\WindowsPowerShell\\v1.0\\powershell.exe\" -NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File \"$INSTDIR\\register-osh-shim.ps1\" -Action Unregister -Command \"%s\" -Owner \"ibex\" -Scope %s'\n",
                 s.command, scopeArg
             );
         }
@@ -224,7 +224,7 @@ final class NsisPlugin : InstallerPlugin
         if (!tool.length)
             throw new Exception(msg ~ "\nmakensis not found — run: ibex plugins install-tool nsis");
         auto nsi = buildPath(outDir, project.name ~ ".nsi");
-        auto r = executeShell(`"` ~ tool ~ `" "` ~ nsi ~ `"`);
+        auto r = executeShell(`"` ~ tool ~ `" "` ~ nsi ~ `"`, null, Config.suppressConsole);
         if (r.status != 0)
             throw new Exception(msg ~ "\nmakensis failed (exit " ~ toStr(r.status) ~ "):\n" ~ r.output);
         return msg ~ "\n" ~ r.output;
@@ -281,6 +281,9 @@ unittest
     assert(!nsiText.canFind(`..\\`));
     assert(nsiText.canFind(`$LOCALAPPDATA\${PRODUCT_NAME}`));
     assert(nsiText.canFind("register-osh-shim.ps1"));
+    assert(nsiText.canFind("nsExec::Exec"));
+    assert(!nsiText.canFind("ExecWait"));
+    assert(nsiText.canFind("-NonInteractive -WindowStyle Hidden"));
     assert(nsiText.canFind(`Section "Uninstall"`));
     assert(!nsiText.canFind("EnVar::AddValue"));
     assert(nsiText.canFind(`CreateShortcut "$SMPROGRAMS\${PRODUCT_NAME}.lnk" "$INSTDIR\sample.exe"`));
