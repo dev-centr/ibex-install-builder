@@ -295,13 +295,15 @@ int main(string[] args)
 
         SetConsoleCtrlHandler(&ctrlHandler, TRUE);
 
-        // Bind child to a Job Object so orphaned children never linger if shim is killed (SH-10).
+        // Bind child to a Job Object so orphaned children never linger if shim is killed (SH-10),
+        // while allowing detached background daemons spawned by a CLI (CREATE_BREAKAWAY_FROM_JOB) to outlive it.
+        enum DWORD OSH_JOB_LIMIT_BREAKAWAY_OK = 0x00000800;
         enum DWORD OSH_JOB_LIMIT_KILL_ON_CLOSE = 0x00002000;
         HANDLE job = CreateJobObjectW(null, null);
         if (job !is null)
         {
             JOBOBJECT_EXTENDED_LIMIT_INFORMATION jeli;
-            jeli.BasicLimitInformation.LimitFlags = OSH_JOB_LIMIT_KILL_ON_CLOSE;
+            jeli.BasicLimitInformation.LimitFlags = OSH_JOB_LIMIT_KILL_ON_CLOSE | OSH_JOB_LIMIT_BREAKAWAY_OK;
             SetInformationJobObject(job, JOBOBJECTINFOCLASS.JobObjectExtendedLimitInformation, &jeli, jeli.sizeof);
         }
 
