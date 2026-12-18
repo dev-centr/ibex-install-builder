@@ -232,6 +232,7 @@ final class NsisPlugin : InstallerPlugin
             auto smNameEsc = escapeNsisQuotesOnly(smName);
             sb.formattedWrite("\n  ; Start menu shortcut\n");
             sb.formattedWrite("  SetShellVarContext %s\n", isAdmin ? "all" : "current");
+            sb.formattedWrite("  Delete \"$SMPROGRAMS\\%s.lnk\"\n", smNameEsc);
             if (smComment.length)
                 sb.formattedWrite(
                     "  CreateShortcut \"$SMPROGRAMS\\%s.lnk\" \"$INSTDIR\\%s\" \"\" \"$INSTDIR\\%s\" 0 SW_SHOWNORMAL \"\" \"%s\"\n",
@@ -239,6 +240,14 @@ final class NsisPlugin : InstallerPlugin
             else
                 sb.formattedWrite("  CreateShortcut \"$SMPROGRAMS\\%s.lnk\" \"$INSTDIR\\%s\" \"\" \"$INSTDIR\\%s\" 0\n",
                     smNameEsc, exeWin, exeWin);
+            sb.formattedWrite("  System::Call 'shell32::SHChangeNotify(i 0x00002000, i 0x0005, w \"$INSTDIR\\%s\", i 0)'\n", exeWin);
+            sb.formattedWrite("  System::Call 'shell32::SHChangeNotify(i 0x00002000, i 0x0005, w \"$SMPROGRAMS\\%s.lnk\", i 0)'\n", smNameEsc);
+            sb.formattedWrite("  System::Call 'shell32::SHChangeNotify(i 0x00001000, i 0x0005, w \"$SMPROGRAMS\", i 0)'\n");
+            sb.formattedWrite("  System::Call 'shell32::SHChangeNotify(i 0x08000000, i 0x0000, i 0, i 0)'\n");
+            sb.put("  nsExec::Exec /TIMEOUT=8000 `\"$SYSDIR\\WindowsPowerShell\\v1.0\\powershell.exe\" -NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -Command \"$$d=@('Microsoft.Windows.StartMenuExperienceHost_*','MicrosoftWindows.Client.CBS_*','Microsoft.Windows.Search_*')|%{Join-Path $$env:LOCALAPPDATA ('Packages\\'+$$_+'\\TempState')}|Resolve-Path -EA 0;if($$d){for($$i=0;$$i -lt 2;$$i++){Stop-Process -Name StartMenuExperienceHost,SearchHost -Force -EA 0;sleep -m 250;$$l=0;foreach($$p in $$d){gci -LiteralPath $$p.ProviderPath -File -EA 0|?{$$_.Name -like 'TileCache_*' -or $$_.Name -like '*UnifiedTileModelCache.dat'}|%{rm -LiteralPath $$_.FullName -Force -EA 0;if(Test-Path -LiteralPath $$_.FullName){$$l++}}};if(!$$l){break}}}\"`\n");
+            sb.put("  Pop $0\n");
+            sb.put("  nsExec::Exec /TIMEOUT=3000 `\"$SYSDIR\\ie4uinit.exe\" -show`\n");
+            sb.put("  Pop $0\n");
         }
 
         sb.formattedWrite("\n  ; Installed apps entry (Settings > Apps > Installed apps, and Programs and Features)\n");
@@ -284,6 +293,8 @@ final class NsisPlugin : InstallerPlugin
         {
             sb.formattedWrite("  SetShellVarContext %s\n", isAdmin ? "all" : "current");
             sb.formattedWrite("  Delete \"$SMPROGRAMS\\%s.lnk\"\n", escapeNsisQuotesOnly(smName));
+            sb.formattedWrite("  System::Call 'shell32::SHChangeNotify(i 0x00001000, i 0x0005, w \"$SMPROGRAMS\", i 0)'\n");
+            sb.formattedWrite("  System::Call 'shell32::SHChangeNotify(i 0x08000000, i 0x0000, i 0, i 0)'\n");
         }
         sb.formattedWrite("  DeleteRegKey %s \"${UNINSTALL_KEY}\"\n", regRoot);
         sb.formattedWrite("  RMDir /r \"$INSTDIR\"\n");
@@ -385,14 +396,29 @@ unittest
     assert(nsiText.canFind("-NonInteractive -WindowStyle Hidden"));
     assert(nsiText.canFind(`Section "Uninstall"`));
     assert(!nsiText.canFind("EnVar::AddValue"));
+    import std.algorithm : count;
     assert(nsiText.canFind(`CreateShortcut "$SMPROGRAMS\${PRODUCT_NAME}.lnk" "$INSTDIR\sample.exe"`));
+    assert(nsiText.count(`Delete "$SMPROGRAMS\${PRODUCT_NAME}.lnk"`) == 2);
+    assert(nsiText.canFind(`SHChangeNotify(i 0x00002000, i 0x0005, w "$INSTDIR\sample.exe", i 0)`));
+    assert(nsiText.canFind(`SHChangeNotify(i 0x00002000, i 0x0005, w "$SMPROGRAMS\${PRODUCT_NAME}.lnk", i 0)`));
+    assert(nsiText.canFind(`SHChangeNotify(i 0x00001000, i 0x0005, w "$SMPROGRAMS", i 0)`));
+    assert(nsiText.canFind(`SHChangeNotify(i 0x08000000, i 0x0000, i 0, i 0)`));
+    assert(nsiText.canFind("Microsoft.Windows.StartMenuExperienceHost_*"));
+    assert(!nsiText.canFind("%%{"));
+    assert(nsiText.canFind("TileCache_*"));
+    assert(nsiText.canFind("ie4uinit.exe"));
+    import std.string : lineSplitter;
+    foreach (ln; nsiText.lineSplitter)
+    {
+        if (ln.canFind("nsExec::Exec"))
+            assert(ln.length < 900);
+    }
     assert(nsiText.canFind(`WriteRegStr HKCU "${UNINSTALL_KEY}" "DisplayName" "${PRODUCT_NAME}"`));
     assert(nsiText.canFind(`!define PRODUCT_ID "org.devcentr.sample"`));
     assert(nsiText.canFind(`Delete "$SMPROGRAMS\${PRODUCT_NAME}.lnk"`));
     assert(nsiText.canFind(`DeleteRegKey HKCU "${UNINSTALL_KEY}"`));
 
     // Deduplicated SetOutPath for consecutive root files: only 1 SetOutPath "$INSTDIR"
-    import std.algorithm : count;
     assert(nsiText.count(`SetOutPath "$INSTDIR"`) == 1);
 
     // legacy-path with machine scope uses backtick quoting, LocalMachine, and uninstall removal
@@ -419,6 +445,7 @@ unittest
 unittest
 {
     // start-menu-shortcut: auto (default), true, false.
+    import std.algorithm : count;
     import std.file : readText, rmdirRecurse, tempDir, write;
     auto tmp = buildPath(tempDir(), "ibex-nsis-shortcut-test");
     if (exists(tmp)) rmdirRecurse(tmp);
@@ -462,9 +489,11 @@ unittest
 
     // auto follows app-kind: gui gets a shortcut; cli and undeclared do not
     auto t = emit("gui.exe", "auto", "gui");
-    assert(t.canFind(shortcut) && t.canFind(removal));
+    assert(t.canFind(shortcut) && t.count(removal) == 2);
+    assert(t.canFind("SHChangeNotify") && t.canFind("TileCache_*"));
     t = emit("cli.exe", "auto", "cli");
     assert(!t.canFind(shortcut) && !t.canFind(removal));
+    assert(!t.canFind("SHChangeNotify") && !t.canFind("TileCache_*"));
     assert(t.canFind(installedApps));
     t = emit("gui.exe", "auto");
     assert(!t.canFind(shortcut));
@@ -477,11 +506,13 @@ unittest
 
     // true: shortcut even for a CLI app
     t = emit("cli.exe", "true", "cli");
-    assert(t.canFind(shortcut) && t.canFind(removal));
+    assert(t.canFind(shortcut) && t.count(removal) == 2);
+    assert(t.canFind("SHChangeNotify") && t.canFind("TileCache_*"));
 
     // false: no shortcut even for a GUI app; Installed apps entry remains
     t = emit("gui.exe", "false", "gui");
     assert(!t.canFind(shortcut) && !t.canFind(removal));
+    assert(!t.canFind("SHChangeNotify") && !t.canFind("TileCache_*"));
     assert(t.canFind(installedApps));
     assert(t.canFind(`DeleteRegKey HKCU "${UNINSTALL_KEY}"`));
 
