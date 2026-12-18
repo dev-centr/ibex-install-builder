@@ -2,7 +2,7 @@ module easyinstaller.shell_hooks;
 
 import std.file : thisExePath, exists, mkdirRecurse, write, copy, remove;
 import std.path : buildPath, dirName;
-import std.process : executeShell;
+import std.process : Config, execute;
 import std.string : replace, strip;
 import std.conv : to;
 
@@ -28,6 +28,9 @@ string uninstallShell()
 
 version (Windows)
 {
+    import core.sys.windows.windows;
+    import std.utf : toUTF16z, toUTF8;
+
     private string regQuote(string s)
     {
         return s.replace(`"`, `\"`);
@@ -50,38 +53,34 @@ version (Windows)
         foreach (ck; [`Directory`, `Directory\Background`])
         {
             auto root = cascadeRoot(ck);
-            void run(string cmd)
+            void runReg(string[] args)
             {
-                auto r = executeShell(cmd);
+                auto r = execute(["reg.exe"] ~ args, null, Config.suppressConsole);
                 if (r.status != 0)
                     errors ~= r.output;
             }
-            run(`reg add "` ~ root ~ `" /v MUIVerb /d "Ibex" /f`);
-            run(`reg add "` ~ root ~ `" /v SubCommands /d "" /f`);
-            run(`reg add "` ~ root ~ `" /v Icon /d "` ~ regQuote(exe) ~ `" /f`);
+            runReg(["add", root, "/v", "MUIVerb", "/d", "Ibex", "/f"]);
+            runReg(["add", root, "/v", "SubCommands", "/d", "", "/f"]);
+            runReg(["add", root, "/v", "Icon", "/d", exe, "/f"]);
 
             auto ip = root ~ `\shell\01inplace`;
-            run(`reg add "` ~ ip ~ `" /ve /d "Install in-place (add to PATH)" /f`);
-            run(`reg add "` ~ ip ~ `\command" /ve /d "\"` ~ regQuote(exe)
-                ~ `\" inplace-path add \"%V\"" /f`);
+            runReg(["add", ip, "/ve", "/d", "Install in-place (add to PATH)", "/f"]);
+            runReg(["add", ip ~ `\command`, "/ve", "/d", `"` ~ exe ~ `" inplace-path add "%V"`, "/f"]);
 
             auto np = root ~ `\shell\02newproj`;
-            run(`reg add "` ~ np ~ `" /ve /d "New Installer Project" /f`);
-            run(`reg add "` ~ np ~ `\command" /ve /d "\"` ~ regQuote(exe)
-                ~ `\" new-project \"%V\"" /f`);
+            runReg(["add", np, "/ve", "/d", "New Installer Project", "/f"]);
+            runReg(["add", np ~ `\command`, "/ve", "/d", `"` ~ exe ~ `" new-project "%V"`, "/f"]);
 
             auto ci = root ~ `\shell\03emitci`;
-            run(`reg add "` ~ ci ~ `" /ve /d "New Installer CI pipeline" /f`);
-            run(`reg add "` ~ ci ~ `\command" /ve /d "\"` ~ regQuote(exe)
-                ~ `\" new-project \"%V\" --intent=ci-pipeline --runner=github-actions" /f`);
+            runReg(["add", ci, "/ve", "/d", "New Installer CI pipeline", "/f"]);
+            runReg(["add", ci ~ `\command`, "/ve", "/d", `"` ~ exe ~ `" new-project "%V" --intent=ci-pipeline --runner=github-actions`, "/f"]);
         }
 
-        executeShell(`reg add "HKCU\Software\Classes\.ibex" /ve /d "Ibex.Project" /f`);
-        executeShell(`reg add "HKCU\Software\Classes\Ibex.Project" /ve /d "Ibex Installer Project" /f`);
+        execute(["reg.exe", "add", `HKCU\Software\Classes\.ibex`, "/ve", "/d", "Ibex.Project", "/f"], null, Config.suppressConsole);
+        execute(["reg.exe", "add", `HKCU\Software\Classes\Ibex.Project`, "/ve", "/d", "Ibex Installer Project", "/f"], null, Config.suppressConsole);
         auto shellNew = `HKCU\Software\Classes\.ibex\ShellNew`;
-        executeShell(`reg add "` ~ shellNew ~ `" /v NullFile /d "" /f`);
-        executeShell(`reg add "HKCU\Software\Classes\Ibex.Project\shell\open\command" /ve /d "\"`
-            ~ regQuote(exe) ~ `\" new-project \"%1\"" /f`);
+        execute(["reg.exe", "add", shellNew, "/v", "NullFile", "/d", "", "/f"], null, Config.suppressConsole);
+        execute(["reg.exe", "add", `HKCU\Software\Classes\Ibex.Project\shell\open\command`, "/ve", "/d", `"` ~ exe ~ `" new-project "%1"`, "/f"], null, Config.suppressConsole);
 
         if (errors.length)
             return "Classic menu installed with warnings.";
@@ -90,12 +89,35 @@ version (Windows)
 
     private bool isWin11OrNewer()
     {
-        auto r = executeShell(
-            `powershell -NoProfile -Command "[int](Get-ItemProperty 'HKLM:\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion').CurrentBuildNumber"`);
-        if (r.status != 0)
+        HKEY hKey;
+        LONG rc = RegOpenKeyExW(
+            HKEY_LOCAL_MACHINE,
+            toUTF16z(`SOFTWARE\Microsoft\Windows NT\CurrentVersion`),
+            0,
+            KEY_READ,
+            &hKey
+        );
+        if (rc != ERROR_SUCCESS)
             return false;
+        scope (exit) RegCloseKey(hKey);
+
+        DWORD type = 0;
+        DWORD bytes = 0;
+        rc = RegQueryValueExW(hKey, toUTF16z("CurrentBuildNumber"), null, &type, null, &bytes);
+        if (rc != ERROR_SUCCESS || bytes == 0)
+            return false;
+
+        auto buf = new wchar[(bytes / wchar.sizeof) + 2];
+        DWORD readBytes = cast(DWORD)(buf.length * wchar.sizeof);
+        rc = RegQueryValueExW(hKey, toUTF16z("CurrentBuildNumber"), null, &type, cast(ubyte*) buf.ptr, &readBytes);
+        if (rc != ERROR_SUCCESS)
+            return false;
+
+        size_t chars = readBytes / wchar.sizeof;
+        while (chars > 0 && buf[chars - 1] == 0)
+            chars--;
         try
-            return to!int(r.output.strip) >= 22000;
+            return to!int(toUTF8(buf[0 .. chars]).strip) >= 22000;
         catch (Exception)
             return false;
     }
@@ -120,8 +142,11 @@ version (Windows)
         auto logoSrc = buildPath(dirName(man), "Assets", "StoreLogo.png");
         if (exists(logoSrc))
             copy(logoSrc, buildPath(staging, "Assets", "StoreLogo.png"));
-        auto r = executeShell(`powershell -NoProfile -Command "Add-AppxPackage -Register '`
-            ~ buildPath(staging, "AppxManifest.xml") ~ `'"`);
+        auto manifestSq = buildPath(staging, "AppxManifest.xml").replace("'", "''");
+        auto r = execute([
+            "powershell.exe", "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden",
+            "-Command", "Add-AppxPackage -Register '" ~ manifestSq ~ "'"
+        ], null, Config.suppressConsole);
         if (r.status != 0)
             return "";
         return "Modern Win11 Explorer menu registered (sparse package).";
@@ -142,17 +167,23 @@ version (Windows)
 
     private string uninstallWindowsShell()
     {
-        executeShell(`powershell -NoProfile -Command "Get-AppxPackage -Name 'DevCentr.Ibex.Shell' | Remove-AppxPackage" 2>$null`);
-        executeShell(`powershell -NoProfile -Command "Get-AppxPackage -Name 'DevCentr.EasyInstaller.Shell' | Remove-AppxPackage" 2>$null`);
+        execute([
+            "powershell.exe", "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden",
+            "-Command", "Get-AppxPackage -Name 'DevCentr.Ibex.Shell' -ErrorAction SilentlyContinue | Remove-AppxPackage -ErrorAction SilentlyContinue"
+        ], null, Config.suppressConsole);
+        execute([
+            "powershell.exe", "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden",
+            "-Command", "Get-AppxPackage -Name 'DevCentr.EasyInstaller.Shell' -ErrorAction SilentlyContinue | Remove-AppxPackage -ErrorAction SilentlyContinue"
+        ], null, Config.suppressConsole);
         foreach (ck; [`Directory`, `Directory\Background`])
         {
-            executeShell(`reg delete "` ~ cascadeRoot(ck) ~ `" /f`);
-            executeShell(`reg delete "` ~ legacyCascadeRoot(ck) ~ `" /f`);
+            execute(["reg.exe", "delete", cascadeRoot(ck), "/f"], null, Config.suppressConsole);
+            execute(["reg.exe", "delete", legacyCascadeRoot(ck), "/f"], null, Config.suppressConsole);
         }
-        executeShell(`reg delete "HKCU\Software\Classes\.ibex" /f`);
-        executeShell(`reg delete "HKCU\Software\Classes\Ibex.Project" /f`);
-        executeShell(`reg delete "HKCU\Software\Classes\.easyinstaller" /f`);
-        executeShell(`reg delete "HKCU\Software\Classes\EasyInstaller.Project" /f`);
+        execute(["reg.exe", "delete", `HKCU\Software\Classes\.ibex`, "/f"], null, Config.suppressConsole);
+        execute(["reg.exe", "delete", `HKCU\Software\Classes\Ibex.Project`, "/f"], null, Config.suppressConsole);
+        execute(["reg.exe", "delete", `HKCU\Software\Classes\.easyinstaller`, "/f"], null, Config.suppressConsole);
+        execute(["reg.exe", "delete", `HKCU\Software\Classes\EasyInstaller.Project`, "/f"], null, Config.suppressConsole);
         return "Shell integration removed (best effort).";
     }
 }

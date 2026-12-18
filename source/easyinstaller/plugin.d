@@ -1,10 +1,13 @@
 module easyinstaller.plugin;
 
 import easyinstaller.project : InstallerProject;
+import std.algorithm : startsWith;
+import std.array : split;
 import std.json : JSONValue;
-import std.process : executeShell;
-import std.file : exists;
-import std.string : strip, splitLines;
+import std.path : buildPath, extension;
+import std.process : Config, environment, execute, executeShell, spawnProcess;
+import std.file : exists, isFile;
+import std.string : strip, toLower;
 
 /// Plugin metadata + operations.
 interface InstallerPlugin
@@ -129,20 +132,21 @@ string launchDesigner(string guiExe, string file)
 {
     version (Windows)
     {
-        auto r = guiExe.length
-            ? executeShell(`start "" "` ~ guiExe ~ `" "` ~ file ~ `"`)
-            : executeShell(`start "" "` ~ file ~ `"`);
+        if (guiExe.length)
+        {
+            spawnProcess([guiExe, file]);
+            return "Opened " ~ file ~ " with " ~ guiExe;
+        }
+        auto r = execute(["cmd.exe", "/c", "start", "", file], null, Config.suppressConsole);
         if (r.status != 0)
             return "Failed to open designer:\n" ~ r.output;
-        return guiExe.length
-            ? "Opened " ~ file ~ " with " ~ guiExe
-            : "Opened " ~ file ~ " with the default app";
+        return "Opened " ~ file ~ " with the default app";
     }
     else version (OSX)
     {
         auto r = guiExe.length
-            ? executeShell(`open -a "` ~ guiExe ~ `" "` ~ file ~ `"`)
-            : executeShell(`open "` ~ file ~ `"`);
+            ? execute(["open", "-a", guiExe, file])
+            : execute(["open", file]);
         if (r.status != 0)
             return "Failed to open designer:\n" ~ r.output;
         return "Opened " ~ file;
@@ -163,21 +167,47 @@ ExtraField[] noExtras()
 
 string which(string name)
 {
+    if (!name.length)
+        return "";
+    auto pathEnv = environment.get("PATH", "");
+    if (!pathEnv.length)
+        return "";
     version (Windows)
     {
-        auto r = executeShell(`where ` ~ name ~ ` 2>NUL`);
-        if (r.status == 0)
+        enum char pathSep = ';';
+        string[] exts = [""];
+        if (!extension(name).length)
         {
-            auto lines = r.output.splitLines;
-            if (lines.length)
-                return lines[0].strip;
+            auto pathext = environment.get("PATHEXT", ".COM;.EXE;.BAT;.CMD");
+            foreach (e; pathext.split(';'))
+            {
+                auto s = e.strip();
+                if (s.length)
+                    exts ~= s.toLower();
+            }
         }
     }
     else
     {
-        auto r = executeShell(`command -v ` ~ name);
-        if (r.status == 0)
-            return r.output.strip;
+        enum char pathSep = ':';
+        string[] exts = [""];
+    }
+
+    foreach (dir; pathEnv.split(pathSep))
+    {
+        auto d = dir.strip();
+        if (!d.length)
+            continue;
+        if (d.length >= 2 && d[0] == '"' && d[$ - 1] == '"')
+            d = d[1 .. $ - 1];
+        if (!d.length)
+            continue;
+        foreach (ext; exts)
+        {
+            auto candidate = buildPath(d, name ~ ext);
+            if (exists(candidate) && isFile(candidate))
+                return candidate;
+        }
     }
     return "";
 }
@@ -186,17 +216,27 @@ string openUrl(string url)
 {
     version (Windows)
     {
-        auto r = executeShell(`start "" "` ~ url ~ `"`);
+        auto r = execute(["cmd.exe", "/c", "start", "", url], null, Config.suppressConsole);
         return r.status == 0 ? "Opened " ~ url : r.output;
     }
     else version (OSX)
     {
-        auto r = executeShell(`open "` ~ url ~ `"`);
+        auto r = execute(["open", url]);
         return r.status == 0 ? "Opened " ~ url : r.output;
     }
     else
     {
         auto r = executeShell(`xdg-open "` ~ url ~ `" >/dev/null 2>&1 &`);
         return "Attempted to open " ~ url;
+    }
+}
+
+unittest
+{
+    assert(which("") == "");
+    assert(which("definitely_missing_ibex_tool_xyz_12345") == "");
+    version (Windows)
+    {
+        assert(which("cmd").length > 0);
     }
 }

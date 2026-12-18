@@ -4,7 +4,7 @@ import easyinstaller.paths : configRoot;
 import easyinstaller.plugin : InstallerPlugin, which;
 import std.file : exists, thisExePath;
 import std.path : buildPath, dirName;
-import std.process : execute;
+import std.process : Config, execute;
 import std.array : join;
 
 /// Locate the Scriptbook CLI (PATH, Ibex bin, sibling checkout).
@@ -77,8 +77,9 @@ string installScriptbook()
     version (Windows)
     {
         auto r = execute([
-            "powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", script
-        ]);
+            "powershell.exe", "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden",
+            "-ExecutionPolicy", "Bypass", "-File", script
+        ], null, Config.suppressConsole);
         auto found = findScriptbook();
         if (r.status != 0)
             return "Scriptbook bootstrap failed:\n" ~ r.output;
@@ -140,7 +141,7 @@ PlaybookRun runInstallPlaybook(InstallerPlugin plugin, bool dryRun)
     string[] cmd = [sb, "run", cmk, "--yes"];
     if (dryRun)
         cmd ~= "--dry-run";
-    auto r = execute(cmd);
+    auto r = execute(cmd, null, Config.suppressConsole);
     result.status = r.status;
     result.summary = "scriptbook " ~ (dryRun ? "dry-run " : "") ~ cmk ~ "\n" ~ r.output;
     return result;

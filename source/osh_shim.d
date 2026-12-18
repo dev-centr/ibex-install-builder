@@ -79,6 +79,8 @@ struct ShimTargetSpec
 /// Minimal zero-dependency parser for the canonical KDL v1 `.shim.kdl` manifest.
 ShimTargetSpec parseShimKdl(string text) pure @safe
 {
+    if (text.length >= 3 && text[0] == '\xEF' && text[1] == '\xBB' && text[2] == '\xBF')
+        text = text[3 .. $];
     ShimTargetSpec spec;
     foreach (rawLine; text.lineSplitter)
     {
@@ -192,17 +194,36 @@ private string extractArgsValues(string raw) pure @safe
     {
         if (idx > 0)
             joined ~= ' ';
-        bool needQuote = false;
+        bool needQuote = (it.length == 0);
         foreach (c; it)
             if (c == ' ' || c == '\t' || c == '"') { needQuote = true; break; }
         if (needQuote)
         {
             joined ~= '"';
+            size_t bsCount = 0;
             foreach (c; it)
             {
-                if (c == '"') joined ~= `\"`;
-                else joined ~= c;
+                if (c == '\\')
+                {
+                    bsCount++;
+                }
+                else if (c == '"')
+                {
+                    foreach (_; 0 .. bsCount * 2 + 1)
+                        joined ~= '\\';
+                    joined ~= '"';
+                    bsCount = 0;
+                }
+                else
+                {
+                    foreach (_; 0 .. bsCount)
+                        joined ~= '\\';
+                    joined ~= c;
+                    bsCount = 0;
+                }
             }
+            foreach (_; 0 .. bsCount * 2)
+                joined ~= '\\';
             joined ~= '"';
         }
         else
@@ -330,4 +351,19 @@ int main(string[] args)
         stderr.writeln("osh-shim: on Unix, use atomic symlinks per FreeCLI SH-4.");
         return 2;
     }
+}
+
+unittest
+{
+    // Strip UTF-8 BOM and parse target + working-dir + single args
+    string kdlBom = "\xEF\xBB\xBFshim version=1 {\n  target \"C:\\\\bin\\\\app.exe\"\n  working-dir \"target\"\n  args \"--flag\"\n}\n";
+    auto s1 = parseShimKdl(kdlBom);
+    assert(s1.target == `C:\bin\app.exe`);
+    assert(s1.workingDir == "target");
+    assert(s1.prefixArgs == "--flag");
+
+    // Multi-item args preserve spaces, quotes, and Windows CRT trailing backslashes before quotes
+    string kdlMulti = "shim version=1 {\n  target \"app.exe\"\n  args \"--msg\" \"a b\\\"c\\\\\" \"C:\\\\path with spaces\\\\\"\n}\n";
+    auto s2 = parseShimKdl(kdlMulti);
+    assert(s2.prefixArgs == `--msg "a b\"c\\" "C:\path with spaces\\"`);
 }

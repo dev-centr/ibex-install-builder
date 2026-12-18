@@ -3,12 +3,13 @@ module easyinstaller.shim_registry;
 import easyinstaller.inplace_path : countDirOnPath, ensureDirsAtTopOfPath, indexOfDirOnPath;
 import std.algorithm : canFind, sort, startsWith, endsWith;
 import std.array : appender, join;
-import std.digest.sha : sha256Of, toHexString;
+import std.digest.sha : SHA256, toHexString;
 import std.exception : enforce;
-import std.file : copy, dirEntries, exists, isFile, mkdirRecurse, read, readText, remove, rename, SpanMode, write;
+import std.file : copy, dirEntries, exists, isFile, mkdirRecurse, readText, remove, rename, SpanMode, write;
 import std.format : format, formattedWrite;
 import std.path : absolutePath, baseName, buildNormalizedPath, buildPath, dirName;
-import std.process : environment;
+import std.process : environment, thisProcessID;
+import std.stdio : File;
 import std.string : lineSplitter, replace, strip, toLower;
 
 /// Installation scope per FreeCLI SH-1.
@@ -191,12 +192,41 @@ string formatShimKdl(const ref ShimRecord rec) pure @safe
     return b.data;
 }
 
+private string stripBom(string s) pure @safe
+{
+    if (s.length >= 3 && s[0] == '\xEF' && s[1] == '\xBB' && s[2] == '\xBF')
+        return s[3 .. $];
+    return s;
+}
+
+private string sha256File(string path)
+{
+    SHA256 hasher;
+    hasher.start();
+    auto f = File(path, "rb");
+    foreach (ubyte[] chunk; f.byChunk(65536))
+        hasher.put(chunk);
+    return hasher.finish().toHexString().toLower().idup;
+}
+
+private bool sameTargetPath(string a, string b)
+{
+    if (!a.length || !b.length)
+        return false;
+    auto na = buildNormalizedPath(absolutePath(a));
+    auto nb = buildNormalizedPath(absolutePath(b));
+    version (Windows)
+        return na.toLower() == nb.toLower();
+    else
+        return na == nb;
+}
+
 /// Parse a `.shim.kdl` file back into a ShimRecord.
 ShimRecord parseShimKdlFile(string manifestFile, string shimDir = "")
 {
     ShimRecord rec;
     rec.manifestPath = manifestFile;
-    string text = readText(manifestFile);
+    string text = stripBom(readText(manifestFile));
     foreach (rawLine; text.lineSplitter)
     {
         string line = rawLine.strip();
@@ -226,7 +256,8 @@ ShimRecord parseShimKdlFile(string manifestFile, string shimDir = "")
 
 private void writeAtomic(string path, string content)
 {
-    string tmp = path ~ ".tmp";
+    import std.conv : to;
+    string tmp = path ~ "." ~ to!string(thisProcessID) ~ ".tmp";
     write(tmp, content);
     rename(tmp, path);
 }
@@ -263,7 +294,7 @@ string registerShim(
     if (exists(manifestPath))
     {
         auto existing = parseShimKdlFile(manifestPath, shimDir);
-        bool sameOwner = (existing.owner == owner && (existing.pkg == pkg || pkg.length == 0));
+        bool sameOwner = (existing.owner == owner && (existing.pkg == pkg || pkg.length == 0 || sameTargetPath(existing.target, absTarget)));
         if (!sameOwner && !force)
         {
             throw new Exception(format(
@@ -281,8 +312,7 @@ string registerShim(
     }
 
     // Compute target SHA-256 integrity pin
-    auto targetBytes = cast(const(ubyte)[]) read(absTarget);
-    string targetHash = sha256Of(targetBytes).toHexString().toLower().idup;
+    string targetHash = sha256File(absTarget);
 
     ShimRecord rec;
     rec.command = cmd;
@@ -336,6 +366,8 @@ string unregisterShim(
 )
 {
     string cmd = normalizeCommandName(commandName);
+    enforce(isCanonicalCommandName(cmd),
+        "Invalid or unsafe command name (SH-7): '" ~ commandName ~ "'.");
     string shimDir = canonicalShimDir(scope_, shimDirOverride);
     string manifestPath = manifestPathFor(shimDir, cmd);
     string shimBin = shimBinaryPathFor(shimDir, cmd);
@@ -435,8 +467,7 @@ ShimCheckResult[] verifyShims(string shimDirOverride = "", bool strict = false, 
 
         if (targetOk && rec.sha256.length > 0)
         {
-            auto targetBytes = cast(const(ubyte)[]) read(rec.target);
-            string actual = sha256Of(targetBytes).toHexString().toLower().idup;
+            string actual = sha256File(rec.target);
             bool hashOk = (actual == rec.sha256.toLower());
             results ~= ShimCheckResult("SH-6/SHA256", hashOk, rec.command,
                 hashOk ? "Target SHA-256 matches manifest pin."
@@ -453,13 +484,12 @@ ShimCheckResult[] verifyShims(string shimDirOverride = "", bool strict = false, 
 
         version (Windows)
         {
-            if (binOk)
+            if (strict && binOk)
             {
-                auto bytes = cast(const(ubyte)[]) read(rec.shimPath);
-                string h = sha256Of(bytes).toHexString().toLower().idup;
+                string h = sha256File(rec.shimPath);
                 if (firstStubHash.length == 0)
                     firstStubHash = h;
-                else if (strict)
+                else
                 {
                     bool sameHash = (h == firstStubHash);
                     results ~= ShimCheckResult("SH-3/T-10", sameHash, rec.command,
@@ -515,12 +545,39 @@ StagedShimAssets stageOshShimAssets(string outDir, string defaultCommand = "", s
     return res;
 }
 
+private string escapePwshSingleQuoted(string s) pure @safe
+{
+    return s.replace("'", "''");
+}
+
+private string sanitizeIdentifier(string s) pure @safe
+{
+    char[] outBuf;
+    foreach (char c; s)
+    {
+        if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' || c == '.')
+            outBuf ~= c;
+        else
+            outBuf ~= '_';
+    }
+    return outBuf.length ? outBuf.idup : "shim";
+}
+
+private string escapeXmlAttr(string s) pure @safe
+{
+    return s.replace("&", "&amp;")
+            .replace("<", "&lt;")
+            .replace(">", "&gt;")
+            .replace(`"`, "&quot;")
+            .replace("'", "&apos;");
+}
+
 /// Emit the canonical self-contained SH-1..SH-12 Windows PowerShell shim registrar (UTF-8 no BOM, no setx, preserves REG_EXPAND_SZ).
 string emitRegisterOshShimPs1(string defaultCommand = "mytool", string defaultPackage = "Org.MyTool", string defaultOwner = "ibex")
 {
-    string cmd = defaultCommand.length ? defaultCommand : "mytool";
-    string pkg = defaultPackage.length ? defaultPackage : ("Org." ~ cmd);
-    string own = defaultOwner.length ? defaultOwner : "ibex";
+    string cmd = escapePwshSingleQuoted(defaultCommand.length ? defaultCommand : "mytool");
+    string pkg = escapePwshSingleQuoted(defaultPackage.length ? defaultPackage : ("Org." ~ (defaultCommand.length ? defaultCommand : "mytool")));
+    string own = escapePwshSingleQuoted(defaultOwner.length ? defaultOwner : "ibex");
     return format(q"PS1
 <#
 .SYNOPSIS
@@ -557,10 +614,12 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
-$Command = $Command.Trim()
-if ($Command -match '(?i)\.(exe|cmd|bat)$') { $Command = $Command.Substring(0, $Command.Length - 4) }
-if ([string]::IsNullOrWhiteSpace($Command) -or $Command -match '[/\\: ]' -or $Command -match '(?i)-windows-|-amd64|-x86_64|-arm64') {
-  throw "Invalid or version-mangled command name (SH-7): '$Command'."
+if ($Action -ne 'RepairPath') {
+  $Command = $Command.Trim()
+  if ($Command -match '(?i)\.(exe|cmd|bat)$') { $Command = $Command.Substring(0, $Command.Length - 4) }
+  if ([string]::IsNullOrWhiteSpace($Command) -or $Command -match '[/\\:"\s]' -or $Command -match '(?i)-windows-|-amd64|-x86_64|-arm64') {
+    throw "Invalid or version-mangled command name (SH-7): '$Command'."
+  }
 }
 
 function Get-CanonicalShimDir {
@@ -575,7 +634,7 @@ function Get-CanonicalShimDir {
 
 function Escape-Kdl([string]$s) {
   if ($null -eq $s) { return '' }
-  return $s.Replace('\', '\\').Replace('"', '\"')
+  return $s.Replace('\', '\\').Replace('"', '\"').Replace("`r", '\r').Replace("`n", '\n').Replace("`t", '\t')
 }
 
 function Unescape-Kdl([string]$raw) {
@@ -585,7 +644,13 @@ function Unescape-Kdl([string]$raw) {
   $esc = $false
   for ($i = 1; $i -lt $s.Length; $i++) {
     $c = $s[$i]
-    if ($esc) { [void]$out.Append($c); $esc = $false }
+    if ($esc) {
+      if ($c -eq [char]'n') { [void]$out.Append("`n") }
+      elseif ($c -eq [char]'r') { [void]$out.Append("`r") }
+      elseif ($c -eq [char]'t') { [void]$out.Append("`t") }
+      else { [void]$out.Append($c) }
+      $esc = $false
+    }
     elseif ($c -eq [char]'\') { $esc = $true }
     elseif ($c -eq [char]'"') { break }
     else { [void]$out.Append($c) }
@@ -613,7 +678,7 @@ function Read-ShimManifest([string]$path) {
 function Write-Utf8NoBomAtomic([string]$path, [string]$text) {
   $dir = Split-Path -Parent $path
   if ($dir -and -not (Test-Path $dir)) { New-Item -ItemType Directory -Force -Path $dir | Out-Null }
-  $tmp = "$path.tmp"
+  $tmp = "$path.$PID.tmp"
   [IO.File]::WriteAllText($tmp, $text, [Text.UTF8Encoding]::new($false))
   Move-Item -Force $tmp $path
 }
@@ -753,11 +818,29 @@ function Ensure-ShimDirsOnPath {
 }
 
 function Deploy-Dispatcher([string]$Stub, [string]$Dest) {
-  if (Test-Path $Dest) { Remove-Item -Force $Dest }
+  if (Test-Path $Dest) {
+    try {
+      $hStub = (Get-FileHash -Algorithm SHA256 -Path $Stub).Hash
+      $hDest = (Get-FileHash -Algorithm SHA256 -Path $Dest).Hash
+      if ($hStub -and ($hStub -eq $hDest)) { return }
+    } catch {}
+  }
+  $tmp = "$Dest.$PID.tmp"
+  if (Test-Path $tmp) { Remove-Item -Force $tmp -ErrorAction SilentlyContinue }
   try {
-    New-Item -ItemType HardLink -Path $Dest -Target $Stub | Out-Null
+    New-Item -ItemType HardLink -Path $tmp -Target $Stub | Out-Null
   } catch {
-    Copy-Item -Force $Stub $Dest
+    Copy-Item -Force $Stub $tmp
+  }
+  Move-Item -Force $tmp $Dest
+}
+
+function Test-SameTargetPath([string]$a, [string]$b) {
+  if ([string]::IsNullOrWhiteSpace($a) -or [string]::IsNullOrWhiteSpace($b)) { return $false }
+  try {
+    return ([IO.Path]::GetFullPath($a)).TrimEnd('\') -ieq ([IO.Path]::GetFullPath($b)).TrimEnd('\')
+  } catch {
+    return $a.Trim() -ieq $b.Trim()
   }
 }
 
@@ -779,6 +862,19 @@ if ($Action -eq 'Unregister') {
     $existing = Read-ShimManifest $manifestPath
     if ($existing.owner -and $existing.owner -ne $Owner -and -not $Force) {
       throw "Refusing to remove shim '$Command' (SH-12): owned by '$($existing.owner)', not '$Owner'. Pass -Force to override."
+    }
+    $pkgExplicit = $PSBoundParameters.ContainsKey('Package') -and -not [string]::IsNullOrWhiteSpace($Package)
+    if ($pkgExplicit -and -not [string]::IsNullOrWhiteSpace($existing.package) -and ($existing.package -ne $Package) -and -not $Force) {
+      $rootPrefix = ([IO.Path]::GetFullPath($PSScriptRoot)).TrimEnd('\') + '\'
+      $sameInstallDir = $false
+      if (-not [string]::IsNullOrWhiteSpace($existing.target)) {
+        try {
+          $sameInstallDir = ([IO.Path]::GetFullPath($existing.target)).StartsWith($rootPrefix, [StringComparison]::OrdinalIgnoreCase)
+        } catch {}
+      }
+      if (-not $sameInstallDir) {
+        throw "Refusing to remove shim '$Command' (SH-12): registered to package '$($existing.package)', not '$Package'. Pass -Force to override."
+      }
     }
     Remove-Item -Force $manifestPath
   }
@@ -811,7 +907,8 @@ if ([string]::IsNullOrWhiteSpace($PackageVersion)) {
 
 if (Test-Path $manifestPath) {
   $existing = Read-ShimManifest $manifestPath
-  $sameOwner = ($existing.owner -eq $Owner) -and (($existing.package -eq $Package) -or [string]::IsNullOrWhiteSpace($Package))
+  $sameTarget = Test-SameTargetPath $existing.target $absTarget
+  $sameOwner = ($existing.owner -eq $Owner) -and (($existing.package -eq $Package) -or [string]::IsNullOrWhiteSpace($Package) -or $sameTarget)
   if (-not $sameOwner -and -not $Force) {
     Write-Error "Shim conflict (SH-11): '$Command' is already owned by owner='$($existing.owner)' package='$($existing.package)' (target: $($existing.target)). Re-run with -Force to override."
     exit 2
@@ -851,6 +948,7 @@ PS1", cmd, own, pkg);
 string emitShimTemplate(string fmt, string commandName = "mytool", string pkgName = "Org.MyTool")
 {
     string f = fmt.strip().toLower();
+    string safeId = sanitizeIdentifier(commandName);
     if (f == "inno")
     {
         return format(q"TMPL
@@ -865,8 +963,8 @@ Source: "register-osh-shim.ps1"; DestDir: "{app}"; Flags: ignoreversion
 Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "-NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File ""{app}\register-osh-shim.ps1"" -Action Register -Command ""%s"" -TargetExe ""{app}\%s.exe"" -StubExe ""{app}\osh-shim.exe"" -Owner ""inno"" -Package ""%s"" -Scope User"; Flags: runhidden waituntilterminated
 
 [UninstallRun]
-Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "-NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File ""{app}\register-osh-shim.ps1"" -Action Unregister -Command ""%s"" -Owner ""inno"" -Scope User"; Flags: runhidden waituntilterminated; RunOnceId: "UnregisterOshShim_%s"
-TMPL", commandName, commandName, commandName, pkgName, commandName, commandName);
+Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "-NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File ""{app}\register-osh-shim.ps1"" -Action Unregister -Command ""%s"" -Owner ""inno"" -Package ""%s"" -Scope User"; Flags: runhidden waituntilterminated; RunOnceId: "UnregisterOshShim_%s"
+TMPL", commandName, commandName, commandName, pkgName, commandName, pkgName, safeId);
     }
     if (f == "nsis")
     {
@@ -875,11 +973,13 @@ TMPL", commandName, commandName, commandName, pkgName, commandName, commandName)
 ; Registers '%s' via %%USERPROFILE%%\.local\bin without mutating PATH per app.
 ; Ship osh-shim.exe and register-osh-shim.ps1 (generated via `ibex shim emit-template pwsh`) in $INSTDIR.
 !macro RegisterOshShim CMD TARGET_EXE PKG_ID SCOPE
-  nsExec::Exec '"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File "$INSTDIR\register-osh-shim.ps1" -Action Register -Command "${CMD}" -TargetExe "${TARGET_EXE}" -StubExe "$INSTDIR\osh-shim.exe" -Owner "nsis" -Package "${PKG_ID}" -Scope ${SCOPE}'
+  nsExec::Exec /TIMEOUT=30000 `"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File "$INSTDIR\register-osh-shim.ps1" -Action Register -Command "${CMD}" -TargetExe "${TARGET_EXE}" -StubExe "$INSTDIR\osh-shim.exe" -Owner "nsis" -Package "${PKG_ID}" -Scope ${SCOPE}`
+  Pop $0
 !macroend
 
 !macro UnregisterOshShim CMD SCOPE
-  nsExec::Exec '"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File "$INSTDIR\register-osh-shim.ps1" -Action Unregister -Command "${CMD}" -Owner "nsis" -Scope ${SCOPE}'
+  nsExec::Exec /TIMEOUT=30000 `"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File "$INSTDIR\register-osh-shim.ps1" -Action Unregister -Command "${CMD}" -Owner "nsis" -Scope ${SCOPE}`
+  Pop $0
 !macroend
 
 ; Install usage:   !insertmacro RegisterOshShim "%s" "$INSTDIR\%s.exe" "%s" "User"
@@ -888,6 +988,8 @@ TMPL", commandName, commandName, commandName, pkgName, commandName);
     }
     if (f == "wix" || f == "msi")
     {
+        auto cmdXml = escapeXmlAttr(commandName);
+        auto pkgXml = escapeXmlAttr(pkgName);
         return format(q"TMPL
 <?xml version="1.0" encoding="utf-8"?>
 <!-- FreeCLI CLI Shims (SH-n) - WiX / MSI deferred CustomAction fragment -->
@@ -899,20 +1001,20 @@ TMPL", commandName, commandName, commandName, pkgName, commandName);
                   Execute="deferred"
                   Impersonate="no"
                   Return="ignore"
-                  ExeCommand="powershell.exe -NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File &quot;[INSTALLDIR]register-osh-shim.ps1&quot; -Action Register -Command &quot;%s&quot; -TargetExe &quot;[INSTALLDIR]%s.exe&quot; -StubExe &quot;[INSTALLDIR]osh-shim.exe&quot; -Owner &quot;msi&quot; -Package &quot;%s&quot; -Scope Machine" />
+                  ExeCommand="&quot;[SystemFolder]WindowsPowerShell\v1.0\powershell.exe&quot; -NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File &quot;[INSTALLDIR]register-osh-shim.ps1&quot; -Action Register -Command &quot;%s&quot; -TargetExe &quot;[INSTALLDIR]%s.exe&quot; -StubExe &quot;[INSTALLDIR]osh-shim.exe&quot; -Owner &quot;msi&quot; -Package &quot;%s&quot; -Scope Machine" />
     <CustomAction Id="UnregisterOshShim_%s"
                   Directory="INSTALLDIR"
                   Execute="deferred"
                   Impersonate="no"
                   Return="ignore"
-                  ExeCommand="powershell.exe -NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File &quot;[INSTALLDIR]register-osh-shim.ps1&quot; -Action Unregister -Command &quot;%s&quot; -Owner &quot;msi&quot; -Scope Machine" />
+                  ExeCommand="&quot;[SystemFolder]WindowsPowerShell\v1.0\powershell.exe&quot; -NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File &quot;[INSTALLDIR]register-osh-shim.ps1&quot; -Action Unregister -Command &quot;%s&quot; -Owner &quot;msi&quot; -Package &quot;%s&quot; -Scope Machine" />
     <InstallExecuteSequence>
       <Custom Action="RegisterOshShim_%s" After="InstallFiles">NOT REMOVE</Custom>
       <Custom Action="UnregisterOshShim_%s" Before="RemoveFiles">REMOVE="ALL"</Custom>
     </InstallExecuteSequence>
   </Fragment>
 </Wix>
-TMPL", commandName, commandName, commandName, commandName, pkgName, commandName, commandName, commandName, commandName);
+TMPL", cmdXml, safeId, cmdXml, cmdXml, pkgXml, safeId, cmdXml, pkgXml, safeId, safeId);
     }
     if (f == "pwsh" || f == "powershell")
     {
@@ -923,18 +1025,36 @@ TMPL", commandName, commandName, commandName, commandName, pkgName, commandName,
 
 version (Windows)
 {
-    import core.sys.windows.windows : CreateHardLinkW;
+    import core.sys.windows.windows : CreateHardLinkW, MoveFileExW, MOVEFILE_REPLACE_EXISTING;
     import std.utf : toUTF16z;
 
     private void deployWindowsStub(string stubPath, string destPath)
     {
         if (exists(destPath))
-            remove(destPath);
+        {
+            if (sha256File(destPath) == sha256File(stubPath))
+                return;
+        }
+        import std.conv : to;
+        string tmp = destPath ~ "." ~ to!string(thisProcessID) ~ ".tmp";
+        if (exists(tmp))
+            remove(tmp);
+        scope (failure)
+        {
+            if (exists(tmp))
+                remove(tmp);
+        }
         // Prefer NTFS/ReFS hardlink to identical signed stub (zero extra disk, identical PE hash);
         // fall back to copy across volumes.
-        if (!CreateHardLinkW(toUTF16z(destPath), toUTF16z(stubPath), null))
+        if (!CreateHardLinkW(toUTF16z(tmp), toUTF16z(stubPath), null))
         {
-            copy(stubPath, destPath);
+            copy(stubPath, tmp);
+        }
+        if (!MoveFileExW(toUTF16z(tmp), toUTF16z(destPath), MOVEFILE_REPLACE_EXISTING))
+        {
+            if (exists(destPath))
+                remove(destPath);
+            rename(tmp, destPath);
         }
     }
 }
@@ -1004,13 +1124,24 @@ unittest
     assert(innoT.canFind("[UninstallRun]"));
     auto nsisT = emitShimTemplate("nsis", "demo", "DevCentr.Demo");
     assert(nsisT.canFind("UnregisterOshShim"));
-    auto wixT = emitShimTemplate("wix", "demo", "DevCentr.Demo");
+    assert(nsisT.canFind("/TIMEOUT="));
+    assert(nsisT.canFind("Pop $0"));
+    auto wixT = emitShimTemplate("wix", "chat-atlas", "DevCentr.ChatAtlas");
     assert(wixT.canFind(`Execute="deferred"`));
-    auto pwshT = emitShimTemplate("pwsh", "demo", "DevCentr.Demo");
+    assert(wixT.canFind(`Id="RegisterOshShim_chat_atlas"`));
+    assert(wixT.canFind(`[SystemFolder]WindowsPowerShell`));
+    auto pwshT = emitShimTemplate("pwsh", "o'tool", "DevCentr.O'Demo");
     assert(pwshT.canFind("Write-Utf8NoBomAtomic"));
     assert(pwshT.canFind("Ensure-ShimDirsOnPath"));
     assert(pwshT.canFind("Repair-UnprioritizedShimPath"));
     assert(pwshT.canFind("RepairPath"));
     assert(pwshT.canFind(`%USERPROFILE%\.local\bin\auto`));
+    assert(pwshT.canFind("Test-SameTargetPath"));
+    assert(pwshT.canFind("[string]$Command = 'o''tool'"));
+    assert(pwshT.canFind("[string]$Package = 'DevCentr.O''Demo'"));
+    assert(pwshT.canFind("Get-FileHash -Algorithm SHA256 -Path $Dest"));
     assert(!pwshT.canFind("Set-Content -Encoding UTF8"));
+
+    import std.exception : assertThrown;
+    assertThrown!Exception(unregisterShim(`..\evil`, "ibex"));
 }

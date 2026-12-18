@@ -1,15 +1,16 @@
 module easyinstaller.plugins.inno;
 
 import easyinstaller.plugin;
-import easyinstaller.project : CliShimSpec, InstallerProject, effectiveShims, extra, extraFlag, useLegacyRawPath;
+import easyinstaller.project : CliShimSpec, InstallerProject, effectiveShims, extra, extraFlag, startMenuShortcutWarnings, useLegacyRawPath, wantsStartMenuShortcut;
 import easyinstaller.shim_registry : stageOshShimAssets;
 import std.algorithm : canFind;
 import std.array : appender;
 import std.file : exists, isDir, mkdirRecurse, write;
 import std.format : formattedWrite;
 import std.path : buildPath, dirName;
-import std.process : executeShell;
-import std.string : replace, toLower;
+import std.process : Config, environment, execute;
+import std.stdio : stderr;
+import std.string : replace, strip, toLower;
 
 final class InnoPlugin : InstallerPlugin
 {
@@ -25,7 +26,16 @@ final class InnoPlugin : InstallerPlugin
             return w;
         version (Windows)
         {
-            string[] candidates = [
+            auto localAppData = environment.get("LOCALAPPDATA", "");
+            string[] candidates;
+            if (localAppData.length)
+            {
+                candidates ~= buildPath(localAppData, "Programs", "Inno Setup 7", "ISCC.exe");
+                candidates ~= buildPath(localAppData, "Programs", "Inno Setup 6", "ISCC.exe");
+            }
+            candidates ~= [
+                `C:\Program Files (x86)\Inno Setup 7\ISCC.exe`,
+                `C:\Program Files\Inno Setup 7\ISCC.exe`,
                 `C:\Program Files (x86)\Inno Setup 6\ISCC.exe`,
                 `C:\Program Files\Inno Setup 6\ISCC.exe`,
             ];
@@ -38,15 +48,18 @@ final class InnoPlugin : InstallerPlugin
 
     string guiName() { return "Inno Setup IDE"; }
     string guiInstallUrl() { return "https://jrsoftware.org/isdl.php"; }
-    string guiDetectHint() { return "Install Inno Setup 6 (ISCC.exe)"; }
+    string guiDetectHint() { return "Install Inno Setup 6/7 (ISCC.exe)"; }
     string installPlaybook() { return "install-inno.cmk"; }
     ExtraField[] extrasSchema()
     {
         return [
+            ExtraField("installDir", "string", "", "Inno DefaultDirName (default: {localappdata}\\<name> for user, {autopf}\\<name> for admin)"),
             ExtraField("compression", "string", "lzma", "Inno Compression (lzma, zip, none)"),
             ExtraField("solid", "bool", "true", "SolidCompression"),
             ExtraField("outputBaseFilename", "string", "", "OutputBaseFilename (default: <name>-setup)"),
             ExtraField("privilegesRequired", "string", "", "lowest (default for user scope) or admin (default for machine scope)"),
+            ExtraField("startMenuName", "string", "", "Start menu shortcut name (defaults to project name)"),
+            ExtraField("startMenuComment", "string", "", "Start menu shortcut description comment"),
         ];
     }
     string detectGui()
@@ -60,10 +73,20 @@ final class InnoPlugin : InstallerPlugin
         }
         version (Windows)
         {
-            foreach (c; [
+            auto localAppData = environment.get("LOCALAPPDATA", "");
+            string[] candidates;
+            if (localAppData.length)
+            {
+                candidates ~= buildPath(localAppData, "Programs", "Inno Setup 7", "Compil32.exe");
+                candidates ~= buildPath(localAppData, "Programs", "Inno Setup 6", "Compil32.exe");
+            }
+            candidates ~= [
+                `C:\Program Files (x86)\Inno Setup 7\Compil32.exe`,
+                `C:\Program Files\Inno Setup 7\Compil32.exe`,
                 `C:\Program Files (x86)\Inno Setup 6\Compil32.exe`,
                 `C:\Program Files\Inno Setup 6\Compil32.exe`,
-            ])
+            ];
+            foreach (c; candidates)
                 if (exists(c))
                     return c;
         }
@@ -82,30 +105,43 @@ final class InnoPlugin : InstallerPlugin
         auto compression = extra(project, "compression", "lzma");
         auto solid = extraFlag(project, "solid", true) ? "yes" : "no";
         auto baseNameOut = extra(project, "outputBaseFilename", project.name ~ "-setup");
-        auto isMachine = project.shimScope.toLower == "machine";
-        auto privReq = extra(project, "privilegesRequired", isMachine ? "admin" : "lowest");
-        auto defaultDir = isMachine ? (`{autopf}\` ~ project.name) : (`{localappdata}\` ~ project.name);
+        auto isMachineScope = project.shimScope.toLower == "machine";
+        auto privReq = extra(project, "privilegesRequired", isMachineScope ? "admin" : "lowest");
+        auto isAdmin = privReq.toLower == "admin";
+        auto defaultDir = isAdmin ? (`{autopf}\` ~ project.name) : (`{localappdata}\` ~ project.name);
+        auto installDir = extra(project, "installDir", defaultDir);
         auto shims = effectiveShims(project);
         auto legacyPath = useLegacyRawPath(project);
-        auto scopeArg = isMachine ? "Machine" : "User";
+        auto scopeArg = isMachineScope ? "Machine" : "User";
+        auto wantShortcut = wantsStartMenuShortcut(project);
+        auto smName = extra(project, "startMenuName", project.name);
+        auto smComment = extra(project, "startMenuComment", "");
+
+        foreach (warning; startMenuShortcutWarnings(project))
+            stderr.writeln("warning: ", warning);
 
         if (shims.length > 0)
         {
-            stageOshShimAssets(outDir, shims[0].command, project.id);
+            auto staged = stageOshShimAssets(outDir, shims[0].command, project.id);
+            if (!staged.stubPath.length)
+                stderr.writeln("warning: osh-shim.exe not found; Inno shim installers require osh-shim.exe (build with `dub build -c osh-shim` or set OSH_SHIM_STUB).");
         }
+
+        auto appIdClean = formatInnoAppId(project.id);
 
         auto sb = appender!string();
         sb.formattedWrite("[Setup]\n");
-        sb.formattedWrite("AppId={{%s}\n", project.id);
+        sb.formattedWrite("AppId={{%s}\n", appIdClean);
         sb.formattedWrite("AppName=%s\n", project.name);
         sb.formattedWrite("AppVersion=%s\n", project.version_);
         sb.formattedWrite("AppPublisher=%s\n", project.publisher);
-        sb.formattedWrite("DefaultDirName=%s\n", defaultDir);
+        sb.formattedWrite("DefaultDirName=%s\n", installDir);
         sb.formattedWrite("PrivilegesRequired=%s\n", privReq);
         sb.formattedWrite("OutputDir=.\n");
         sb.formattedWrite("OutputBaseFilename=%s\n", baseNameOut);
         sb.formattedWrite("Compression=%s\n", compression);
         sb.formattedWrite("SolidCompression=%s\n", solid);
+        sb.formattedWrite("CloseApplications=yes\n");
         if (shims.length > 0 || legacyPath)
             sb.formattedWrite("ChangesEnvironment=yes\n");
         sb.formattedWrite("\n[Files]\n");
@@ -138,7 +174,20 @@ final class InnoPlugin : InstallerPlugin
             sb.formattedWrite("; FreeCLI CLI Shims (SH-n): immutable dispatcher + registrar (no per-app PATH pollution)\n");
             sb.formattedWrite("Source: \"osh-shim.exe\"; DestDir: \"{app}\"; Flags: ignoreversion\n");
             sb.formattedWrite("Source: \"register-osh-shim.ps1\"; DestDir: \"{app}\"; Flags: ignoreversion\n");
+        }
 
+        if (wantShortcut)
+        {
+            auto exeWin = project.exe.replace("/", `\`);
+            sb.formattedWrite("\n[Icons]\n");
+            if (smComment.length)
+                sb.formattedWrite("Name: \"{autoprograms}\\%s\"; Filename: \"{app}\\%s\"; Comment: \"%s\"\n", smName, exeWin, smComment);
+            else
+                sb.formattedWrite("Name: \"{autoprograms}\\%s\"; Filename: \"{app}\\%s\"\n", smName, exeWin);
+        }
+
+        if (shims.length > 0)
+        {
             sb.formattedWrite("\n[Run]\n");
             foreach (s; shims)
             {
@@ -153,23 +202,53 @@ final class InnoPlugin : InstallerPlugin
             foreach (s; shims)
             {
                 sb.formattedWrite(
-                    "Filename: \"{sys}\\WindowsPowerShell\\v1.0\\powershell.exe\"; Parameters: \"-NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File \"\"{app}\\register-osh-shim.ps1\"\" -Action Unregister -Command \"\"%s\"\" -Owner \"\"ibex\"\" -Scope %s\"; Flags: runhidden waituntilterminated; RunOnceId: \"UnregisterOshShim_%s\"\n",
-                    s.command, scopeArg, s.command
+                    "Filename: \"{sys}\\WindowsPowerShell\\v1.0\\powershell.exe\"; Parameters: \"-NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File \"\"{app}\\register-osh-shim.ps1\"\" -Action Unregister -Command \"\"%s\"\" -Owner \"\"ibex\"\" -Package \"\"%s\"\" -Scope %s\"; Flags: runhidden waituntilterminated; RunOnceId: \"UnregisterOshShim_%s\"\n",
+                    s.command, project.id, scopeArg, sanitizeRunOnceId(s.command)
                 );
             }
         }
         else if (legacyPath)
         {
-            // Explicit SH-15 legacy escape hatch (path-mode "legacy-path") with duplicate guard.
+            auto innoHive = isAdmin ? "HKEY_LOCAL_MACHINE" : "HKEY_CURRENT_USER";
+            auto innoSubKey = isAdmin ? `SYSTEM\CurrentControlSet\Control\Session Manager\Environment` : "Environment";
+            // Explicit SH-15 legacy escape hatch (path-mode "legacy-path") supporting user/machine scope and uninstall cleanup.
             sb.formattedWrite("\n[Code]\n");
-            sb.formattedWrite("function NeedsAddPath(Param: string): boolean;\n");
-            sb.formattedWrite("var OrigPath: string;\n");
+            sb.formattedWrite("function NormalizePathList(S: string): string;\n");
             sb.formattedWrite("begin\n");
-            sb.formattedWrite("  if not RegQueryStringValue(HKEY_CURRENT_USER, 'Environment', 'Path', OrigPath) then begin Result := True; exit; end;\n");
-            sb.formattedWrite("  Result := Pos(';' + Uppercase(Param) + ';', ';' + Uppercase(OrigPath) + ';') = 0;\n");
+            sb.formattedWrite("  Result := S;\n");
+            sb.formattedWrite("  while (Length(Result) > 0) and (Result[1] = ';') do Delete(Result, 1, 1);\n");
+            sb.formattedWrite("  while (Length(Result) > 0) and (Result[Length(Result)] = ';') do Delete(Result, Length(Result), 1);\n");
             sb.formattedWrite("end;\n\n");
-            sb.formattedWrite("[Registry]\n");
-            sb.formattedWrite("Root: HKCU; Subkey: \"Environment\"; ValueType: expandsz; ValueName: \"Path\"; ValueData: \"{olddata};{app}\"; Flags: preservestringtype; Check: NeedsAddPath(ExpandConstant('{app}'))\n");
+            sb.formattedWrite("procedure CurStepChanged(CurStep: TSetupStep);\n");
+            sb.formattedWrite("var OrigPath, AppDir, NewPath: string;\n");
+            sb.formattedWrite("begin\n");
+            sb.formattedWrite("  if CurStep <> ssPostInstall then exit;\n");
+            sb.formattedWrite("  AppDir := RemoveBackslashUnlessRoot(ExpandConstant('{app}'));\n");
+            sb.formattedWrite("  if not RegQueryStringValue(%s, '%s', 'Path', OrigPath) then OrigPath := '';\n", innoHive, innoSubKey);
+            sb.formattedWrite("  OrigPath := NormalizePathList(OrigPath);\n");
+            sb.formattedWrite("  if Pos(';' + Uppercase(AppDir) + ';', ';' + Uppercase(OrigPath) + ';') > 0 then exit;\n");
+            sb.formattedWrite("  if OrigPath = '' then NewPath := AppDir else NewPath := OrigPath + ';' + AppDir;\n");
+            sb.formattedWrite("  RegWriteExpandStringValue(%s, '%s', 'Path', NewPath);\n", innoHive, innoSubKey);
+            sb.formattedWrite("end;\n\n");
+            sb.formattedWrite("procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);\n");
+            sb.formattedWrite("var OrigPath, AppDir, UpperApp, CleanPath, Part, OutPath: string; P: Integer;\n");
+            sb.formattedWrite("begin\n");
+            sb.formattedWrite("  if CurUninstallStep <> usPostUninstall then exit;\n");
+            sb.formattedWrite("  AppDir := RemoveBackslashUnlessRoot(ExpandConstant('{app}'));\n");
+            sb.formattedWrite("  UpperApp := Uppercase(AppDir);\n");
+            sb.formattedWrite("  if not RegQueryStringValue(%s, '%s', 'Path', OrigPath) then exit;\n", innoHive, innoSubKey);
+            sb.formattedWrite("  CleanPath := NormalizePathList(OrigPath);\n");
+            sb.formattedWrite("  OutPath := '';\n");
+            sb.formattedWrite("  while CleanPath <> '' do begin\n");
+            sb.formattedWrite("    P := Pos(';', CleanPath);\n");
+            sb.formattedWrite("    if P = 0 then begin Part := CleanPath; CleanPath := ''; end\n");
+            sb.formattedWrite("    else begin Part := Copy(CleanPath, 1, P - 1); CleanPath := Copy(CleanPath, P + 1, Length(CleanPath)); end;\n");
+            sb.formattedWrite("    if (Part <> '') and (Uppercase(RemoveBackslashUnlessRoot(Part)) <> UpperApp) then begin\n");
+            sb.formattedWrite("      if OutPath = '' then OutPath := Part else OutPath := OutPath + ';' + Part;\n");
+            sb.formattedWrite("    end;\n");
+            sb.formattedWrite("  end;\n");
+            sb.formattedWrite("  RegWriteExpandStringValue(%s, '%s', 'Path', OutPath);\n", innoHive, innoSubKey);
+            sb.formattedWrite("end;\n");
         }
 
         write(iss, sb.data);
@@ -179,15 +258,38 @@ final class InnoPlugin : InstallerPlugin
     string build(const ref InstallerProject project, string outDir)
     {
         auto msg = emitSources(project, outDir);
+        if (effectiveShims(project).length > 0 && !exists(buildPath(outDir, "osh-shim.exe")))
+            throw new Exception(msg ~ "\nosh-shim.exe not found; build with `dub build -c osh-shim` or set OSH_SHIM_STUB.");
         auto tool = detectTool();
         if (!tool.length)
             throw new Exception(msg ~ "\nISCC not found — run: ibex plugins install-tool inno");
         auto iss = buildPath(outDir, project.name ~ ".iss");
-        auto r = executeShell(`"` ~ tool ~ `" "` ~ iss ~ `"`);
+        auto r = execute([tool, iss], null, Config.suppressConsole);
         if (r.status != 0)
             throw new Exception(msg ~ "\nISCC failed (exit " ~ toStr(r.status) ~ "):\n" ~ r.output);
         return msg ~ "\n" ~ r.output;
     }
+}
+
+private string formatInnoAppId(string id) pure @safe
+{
+    auto s = id.strip();
+    if (s.length >= 2 && s[0] == '{' && s[$ - 1] == '}')
+        s = s[1 .. $ - 1];
+    return s.replace("{", "{{");
+}
+
+private string sanitizeRunOnceId(string s) pure @safe
+{
+    char[] outBuf;
+    foreach (char c; s)
+    {
+        if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' || c == '.')
+            outBuf ~= c;
+        else
+            outBuf ~= '_';
+    }
+    return outBuf.length ? outBuf.idup : "shim";
 }
 
 private string toStr(int n)
@@ -216,6 +318,7 @@ unittest
     p.version_ = "1.2.3";
     p.publisher = "DevCentr";
     p.exe = "bin/sample.exe";
+    p.appKind = "gui";
     p.addToPath = true;
     p.files = ["bin/sample.exe"];
 
@@ -225,7 +328,33 @@ unittest
     auto issText = readText(buildPath(outDir, "SampleTool.iss"));
     assert(!issText.canFind(`{autopf}\\`));
     assert(!issText.canFind(`..\\`));
+    assert(issText.canFind("CloseApplications=yes"));
+    assert(issText.canFind(`[Icons]`));
+    assert(issText.canFind(`Name: "{autoprograms}\SampleTool"; Filename: "{app}\bin\sample.exe"`));
     assert(issText.canFind("register-osh-shim.ps1"));
     assert(issText.canFind("[UninstallRun]"));
     assert(!issText.canFind("{olddata};{app}"));
+
+    // CLI app-kind skips [Icons]
+    p.appKind = "cli";
+    plug.emitSources(p, outDir);
+    assert(!readText(buildPath(outDir, "SampleTool.iss")).canFind("[Icons]"));
+
+    // legacy-path supports machine scope and uninstall cleanup without {olddata};{app}
+    InstallerProject lp;
+    lp.rootDir = tmp;
+    lp.name = "LegacyInno";
+    lp.id = "{DEADBEEF-0000-0000-0000-000000000001}";
+    lp.version_ = "0.1.0";
+    lp.publisher = "DevCentr";
+    lp.addToPath = true;
+    lp.pathMode = "legacy-path";
+    lp.shimScope = "machine";
+    lp.files = ["*"];
+    plug.emitSources(lp, outDir);
+    auto lpText = readText(buildPath(outDir, "LegacyInno.iss"));
+    assert(lpText.canFind("AppId={{DEADBEEF-0000-0000-0000-000000000001}"));
+    assert(lpText.canFind("HKEY_LOCAL_MACHINE"));
+    assert(lpText.canFind("CurStepChanged"));
+    assert(lpText.canFind("CurUninstallStepChanged"));
 }

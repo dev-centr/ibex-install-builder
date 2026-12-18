@@ -1,5 +1,24 @@
 = Changelog
 
+== 2026-12-18 - Silent installers, NSIS/shim hardening, and cross-plugin audit
+
+* **NSIS plugin (`plugins/nsis.d`):**
+** Emits `Unicode true`, `SetCompressor` (configurable via `extras.compressor`, defaulting to `lzma`), `InstallDirRegKey`, and `Comments` in Installed Apps metadata.
+** Pops every `nsExec::Exec` exit code (`Pop $0`), adds explicit `/TIMEOUT=` guards, and deduplicates consecutive `SetOutPath` directives.
+** Silently stops running processes inside `$INSTDIR` during both `Install` and `Uninstall` (via `IBEX_INSTDIR` + bounded hidden PowerShell `Get-Process`/`Stop-Process`, avoiding slow WMI `taskkill`).
+** Replaces all `executeShell` tool calls with `execute(..., Config.suppressConsole)` and validates that `osh-shim.exe` was staged when CLI shims are enabled.
+** Fixes `legacy-path` escaping, machine-scope (`HKLM`) support, missing `Path` registry key creation, `WM_SETTINGCHANGE` broadcast, and uninstall cleanup, plus `requestExecutionLevel` vs `shim-scope` registry/shortcut alignment and `%LOCALAPPDATA%\Programs\NSIS*` detection.
+* **Shim registry & `osh-shim.exe` (`source/easyinstaller/shim_registry.d`, `source/osh_shim.d`):**
+** Uses streaming SHA-256 (`sha256File`) and skips redundant stub replacement when hashes already match; uses PID-suffixed atomic staging and `MoveFileExW`.
+** Strips UTF-8 BOMs across KDL/SDL manifests, enforces canonical command names on `unregisterShim`, skips stub reading in non-strict `verify`, and supports same-target package renames without false SH-11 conflicts.
+** Escapes single quotes and checks package ownership in `register-osh-shim.ps1`, sanitizes WiX/Inno identifiers and XML attributes in `emitShimTemplate`, and fixes Windows CRT backslash-before-quote escaping in `osh_shim.d`.
+* **Remaining plugins & core modules:**
+** `plugins/inno.d`: Detects Inno Setup 6 and 7 under `%LOCALAPPDATA%\Programs` and Program Files, supports `[Icons]` via `app-kind` / `start-menu-shortcut`, fixes `legacy-path` scope/uninstall cleanup, and suppresses consoles in `build()`.
+** `plugins/msi_msix.d`: Collects all `project.files` (and subdirectories as `FolderSpec`/`ComponentSpec` trees), sanitizes WiX custom action IDs, uses `[SystemFolder]WindowsPowerShell`, and suppresses consoles in `build()`.
+** `plugins/portable_zip.d`, `plugins/appimage.d`, `plugins/install_coordinator.d`: Preserves non-output `.zip` assets, escapes single quotes in helper PowerShell scripts, copies full `project.files` payloads into AppDirs and UIL manifests, and runs compilers directly via `execute`.
+** `plugin.d`, `shell_hooks.d`, `scriptbook_host.d`, `EasyInstallerExplorerCommand.cpp`: Replaces shell `where`/`command -v` and Win11 registry PowerShell calls with pure-D `PATH` probing and direct Win32 registry APIs; suppresses consoles in explorer command, `reg.exe`, Scriptbook, and PowerShell helpers.
+** `project.d`, `inplace_path.d`, `contract.d`, `ci_profile.d`: Strips BOMs, fixes KDL inline comments / header matching / boundary-aware attribute parsing, uses `RegCreateKeyExW` on Windows, fixes Unix PATH snippet ordering, and parses leading `v` in `SemVer.parse`.
+
 == 2026-12-15 - `app-kind` decides the Start menu shortcut
 
 * Added `app-kind gui` or `app-kind cli` to `installer.kdl`. It declares whether the project's `exe` is a GUI app or a command-line tool.

@@ -99,7 +99,17 @@ version (Windows)
     private void writeRawRegistryPath(bool machineScope, string value, DWORD regType)
     {
         HKEY hKey;
-        LONG rc = RegOpenKeyExW(hiveFor(machineScope), toUTF16z(subKeyFor(machineScope)), 0, KEY_SET_VALUE, &hKey);
+        LONG rc = RegCreateKeyExW(
+            hiveFor(machineScope),
+            toUTF16z(subKeyFor(machineScope)),
+            0,
+            null,
+            REG_OPTION_NON_VOLATILE,
+            KEY_SET_VALUE,
+            null,
+            &hKey,
+            null
+        );
         if (rc != ERROR_SUCCESS)
             throw new Exception("Cannot open Registry Environment key for "
                 ~ (machineScope ? "Machine" : "User") ~ " PATH (Win32 error " ~ toStringErr(rc) ~ ").");
@@ -412,6 +422,7 @@ else
         }
         auto combined = absDirs ~ rest;
         writeUnixSnippet(combined);
+        saveLedger(combined);
         return "Registered top-of-PATH entries: " ~ absDirs.join(":")
             ~ "\nAdd to your shell rc:  source \"" ~ pathSnippetFile() ~ "\"";
     }
@@ -439,8 +450,11 @@ private void writeUnixSnippet(string[] paths)
 {
     ensureConfigDirs();
     string body = "# managed by ibex\n";
-    foreach (p; paths)
-        body ~= "export PATH=\"" ~ p ~ ":$PATH\"\n";
+    foreach_reverse (p; paths)
+    {
+        auto esc = p.replace(`\`, `\\`).replace(`"`, `\"`).replace(`$`, `\$`);
+        body ~= "export PATH=\"" ~ esc ~ ":$PATH\"\n";
+    }
     write(pathSnippetFile(), body);
 }
 

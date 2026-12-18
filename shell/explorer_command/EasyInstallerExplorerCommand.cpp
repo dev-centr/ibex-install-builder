@@ -100,7 +100,7 @@ static HRESULT LaunchMode(ModeKind mode, IShellItemArray* items)
     STARTUPINFOW si = { sizeof(si) };
     PROCESS_INFORMATION pi = {};
     BOOL ok = CreateProcessW(exe.c_str(), cmdline, nullptr, nullptr, FALSE,
-        0, nullptr, folder.c_str(), &si, &pi);
+        CREATE_NO_WINDOW, nullptr, folder.c_str(), &si, &pi);
     if (!ok) return HRESULT_FROM_WIN32(GetLastError());
     CloseHandle(pi.hThread);
     CloseHandle(pi.hProcess);

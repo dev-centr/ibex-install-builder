@@ -24,6 +24,8 @@ struct SemVer
     static SemVer parse(string text)
     {
         auto core = text.strip;
+        if (core.length && (core[0] == 'v' || core[0] == 'V'))
+            core = core[1 .. $];
         auto plus = core.indexOf("+");
         if (plus >= 0)
             core = core[0 .. plus];
@@ -90,6 +92,8 @@ struct InstallDecision
 
 ContractManifest parseContractText(string text)
 {
+    if (text.length >= 3 && text[0] == '\xEF' && text[1] == '\xBB' && text[2] == '\xBF')
+        text = text[3 .. $];
     auto doc = parseKdl(text, KdlVersion.v2);
     auto node = doc.node("contract");
     if (node is null)
@@ -263,6 +267,7 @@ unittest
     assert(bundled.compat == 3);
     assert(bundled.version_ == SemVer(1, 4, 2));
     assert(bundled.carry.length == 2);
+    assert(SemVer.parse("v1.2.3") == SemVer(1, 2, 3));
 
     InstalledCopy[] installed;
     auto newer = bundled;

@@ -256,27 +256,61 @@ string toKdl(const ref InstallerProject p)
     return lines.join("\n");
 }
 
+private bool isSectionHeader(string line, string sectionName) pure @safe
+{
+    return line == sectionName ~ " {" ||
+        (line.startsWith(sectionName) && line.endsWith("{") && line[sectionName.length] == ' ');
+}
+
+private string stripInlineComment(string s) pure @safe
+{
+    bool inQuotes = false;
+    bool esc = false;
+    for (size_t i = 0; i < s.length; i++)
+    {
+        char c = s[i];
+        if (esc)
+        {
+            esc = false;
+        }
+        else if (inQuotes)
+        {
+            if (c == '\\') esc = true;
+            else if (c == '"') inQuotes = false;
+        }
+        else
+        {
+            if (c == '"') inQuotes = true;
+            else if (c == '/' && i + 1 < s.length && s[i + 1] == '/')
+                return s[0 .. i].strip;
+        }
+    }
+    return s;
+}
+
 InstallerProject parseKdl(string text, string rootDir)
 {
+    if (text.length >= 3 && text[0] == '\xEF' && text[1] == '\xBB' && text[2] == '\xBF')
+        text = text[3 .. $];
     InstallerProject p = defaultProject(rootDir);
     p.files = [];
     string section;
     foreach (raw; text.splitLines)
     {
-        auto line = raw.strip;
+        auto line = stripInlineComment(raw.strip);
         if (!line.length || line.startsWith("//") || line.startsWith("#"))
             continue;
-        if (line.canFind("extras {") || line == "extras {")
+        if (isSectionHeader(line, "extras"))
         {
             section = "extras";
             continue;
         }
-        if (line.canFind("files {") || line == "files {")
+        if (isSectionHeader(line, "files"))
         {
             section = "files";
             continue;
         }
-        if (line.canFind("shims {") || line == "shims {")
+        if (isSectionHeader(line, "shims"))
         {
             section = "shims";
             continue;
@@ -289,7 +323,15 @@ InstallerProject parseKdl(string text, string rootDir)
         }
         if (section == "extras")
         {
-            auto sp = line.indexOf(' ');
+            ptrdiff_t sp = -1;
+            foreach (idx, char c; line)
+            {
+                if (c == ' ' || c == '\t')
+                {
+                    sp = cast(ptrdiff_t) idx;
+                    break;
+                }
+            }
             if (sp > 0)
             {
                 auto key = line[0 .. sp].strip;
@@ -385,10 +427,18 @@ string extractQuoted(string segment) pure @safe
 private string extractNamedAttr(string line, string attrName) pure @safe
 {
     auto needle = attrName ~ "=";
-    auto idx = line.indexOf(needle);
-    if (idx < 0)
-        return "";
-    return extractQuoted(line[idx + needle.length .. $]);
+    size_t pos = 0;
+    while (pos < line.length)
+    {
+        auto rel = line[pos .. $].indexOf(needle);
+        if (rel < 0)
+            return "";
+        auto idx = pos + cast(size_t) rel;
+        if (idx == 0 || line[idx - 1] == ' ' || line[idx - 1] == '\t')
+            return extractQuoted(line[idx + needle.length .. $]);
+        pos = idx + 1;
+    }
+    return "";
 }
 
 InstallerProject loadProject(string dirOrFile)
@@ -541,4 +591,23 @@ unittest
     s.exe = "";
     s.startMenuShortcut = "true";
     assert(!wantsStartMenuShortcut(s));
+
+    // BOM, inline comments, description mentioning "extras {", tab-separated extras
+    auto tricky = "\xEF\xBB\xBFinstaller {\n"
+        ~ "  name \"Tricky\"\n"
+        ~ "  description \"Supports extras { block } cleanly\"\n"
+        ~ "  app-kind gui // desktop app\n"
+        ~ "  extras {\n"
+        ~ "    compressor\t\"lzma\"\n"
+        ~ "  }\n"
+        ~ "  shims {\n"
+        ~ "    shim \"tricky\" my-target=\"ignored\" target=\"bin/tricky.exe\"\n"
+        ~ "  }\n"
+        ~ "}\n";
+    auto tp = parseKdl(tricky, ".");
+    assert(tp.name == "Tricky");
+    assert(tp.description == "Supports extras { block } cleanly");
+    assert(tp.appKind == "gui");
+    assert(tp.extras["compressor"] == "lzma");
+    assert(tp.shims.length == 1 && tp.shims[0].target == "bin/tricky.exe");
 }

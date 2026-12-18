@@ -81,6 +81,8 @@ private string extractQuoted(string line)
 
 CiRunnerProfile parseSdl(string text, string rootDir)
 {
+    if (text.length >= 3 && text[0] == '\xEF' && text[1] == '\xBB' && text[2] == '\xBF')
+        text = text[3 .. $];
     auto p = defaultCiProfile(rootDir);
     foreach (raw; text.splitLines)
     {

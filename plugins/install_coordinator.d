@@ -2,11 +2,12 @@ module easyinstaller.plugins.install_coordinator;
 
 import easyinstaller.plugin;
 import easyinstaller.project : InstallerProject, effectiveShims, extra, extraFlag, useLegacyRawPath;
-import std.array : join;
+import std.algorithm : canFind;
+import std.array : join, replace;
 import std.file : exists, mkdirRecurse, write;
 import std.json;
 import std.path : buildPath;
-import std.string : toLower;
+import std.string : endsWith, toLower;
 
 /// Emit UIL manifests and Install Coordinator job JSON (queue plane handoff).
 final class InstallCoordinatorPlugin : InstallerPlugin
@@ -92,6 +93,23 @@ final class InstallCoordinatorPlugin : InstallerPlugin
         if (project.exe.length)
             bin["relativePath"] = JSONValue(project.exe);
         entries.array ~= bin;
+
+        if (!project.files.canFind("*"))
+        {
+            auto exeNorm = project.exe.replace(`\`, "/").toLower();
+            foreach (f; project.files)
+            {
+                auto norm = f.replace(`\`, "/");
+                if (exeNorm.length && norm.toLower() == exeNorm)
+                    continue;
+                JSONValue extraEntry = JSONValue.emptyObject;
+                extraEntry["source"] = JSONValue(norm);
+                extraEntry["relativePath"] = JSONValue(norm);
+                auto low = norm.toLower();
+                extraEntry["role"] = JSONValue((low.endsWith(".exe") || low.endsWith(".dll")) ? "bin" : "data");
+                entries.array ~= extraEntry;
+            }
+        }
         JSONValue payload = JSONValue.emptyObject;
         payload["entries"] = entries;
         root["payload"] = payload;

@@ -8,7 +8,8 @@ import std.array : appender;
 import std.file : exists, isDir, mkdirRecurse, write;
 import std.format : formattedWrite;
 import std.path : buildPath, dirName;
-import std.process : Config, executeShell;
+import std.process : Config, environment, execute;
+import std.stdio : stderr;
 import std.string : replace, toLower;
 
 final class NsisPlugin : InstallerPlugin
@@ -25,10 +26,17 @@ final class NsisPlugin : InstallerPlugin
             return w;
         version (Windows)
         {
-            foreach (c; [
+            auto localAppData = environment.get("LOCALAPPDATA", "");
+            string[] candidates = [
                 `C:\Program Files (x86)\NSIS\makensis.exe`,
                 `C:\Program Files\NSIS\makensis.exe`,
-            ])
+            ];
+            if (localAppData.length)
+            {
+                candidates ~= buildPath(localAppData, "Programs", "NSIS", "makensis.exe");
+                candidates ~= buildPath(localAppData, "Programs", "NSIS-portable", "makensis.exe");
+            }
+            foreach (c; candidates)
                 if (exists(c))
                     return c;
         }
@@ -45,6 +53,9 @@ final class NsisPlugin : InstallerPlugin
             ExtraField("installDir", "string", "", `NSIS InstallDir (default: $LOCALAPPDATA\${PRODUCT_NAME} for user, $PROGRAMFILES64\${PRODUCT_NAME} for admin)`),
             ExtraField("requestExecutionLevel", "string", "", "user (default for user scope) or admin (default for machine scope)"),
             ExtraField("outFile", "string", "", "OutFile name (default: <name>-setup.exe)"),
+            ExtraField("compressor", "string", "lzma", "NSIS compression method (lzma, zlib, bzip2, none)"),
+            ExtraField("startMenuName", "string", "${PRODUCT_NAME}", "Start menu shortcut name"),
+            ExtraField("startMenuComment", "string", "", "Start menu shortcut description comment"),
         ];
     }
     string detectGui()
@@ -58,10 +69,17 @@ final class NsisPlugin : InstallerPlugin
         }
         version (Windows)
         {
-            foreach (c; [
+            auto localAppData = environment.get("LOCALAPPDATA", "");
+            string[] candidates = [
                 `C:\Program Files (x86)\NSIS\NSIS.exe`,
                 `C:\Program Files\NSIS\NSIS.exe`,
-            ])
+            ];
+            if (localAppData.length)
+            {
+                candidates ~= buildPath(localAppData, "Programs", "NSIS", "NSIS.exe");
+                candidates ~= buildPath(localAppData, "Programs", "NSIS-portable", "NSIS.exe");
+            }
+            foreach (c; candidates)
                 if (exists(c))
                     return c;
         }
@@ -78,19 +96,26 @@ final class NsisPlugin : InstallerPlugin
             mkdirRecurse(outDir);
         auto nsi = buildPath(outDir, project.name ~ ".nsi");
         auto outFile = extra(project, "outFile", project.name ~ "-setup.exe");
-        auto isMachine = project.shimScope.toLower == "machine";
-        auto execLevel = extra(project, "requestExecutionLevel", isMachine ? "admin" : "user");
-        auto defaultInstallDir = (execLevel.toLower == "admin")
+        auto isMachineScope = project.shimScope.toLower == "machine";
+        auto execLevel = extra(project, "requestExecutionLevel", isMachineScope ? "admin" : "user");
+        auto isAdmin = execLevel.toLower == "admin";
+        auto defaultInstallDir = isAdmin
             ? `$PROGRAMFILES64\${PRODUCT_NAME}`
             : `$LOCALAPPDATA\${PRODUCT_NAME}`;
         auto installDir = extra(project, "installDir", defaultInstallDir);
+        auto regRoot = isAdmin ? "HKLM" : "HKCU";
         auto shims = effectiveShims(project);
         auto legacyPath = useLegacyRawPath(project);
-        auto scopeArg = isMachine ? "Machine" : "User";
+        auto scopeArg = isMachineScope ? "Machine" : "User";
+        auto compressor = extra(project, "compressor", "lzma").toLower;
 
         if (shims.length > 0)
         {
-            stageOshShimAssets(outDir, shims[0].command, project.id);
+            auto staged = stageOshShimAssets(outDir, shims[0].command, project.id);
+            if (!staged.stubPath.length)
+            {
+                stderr.writeln("warning: osh-shim.exe not found; NSIS shim installers require osh-shim.exe (build with `dub build -c osh-shim` or set OSH_SHIM_STUB).");
+            }
         }
 
         auto wantShortcut = wantsStartMenuShortcut(project);
@@ -98,26 +123,39 @@ final class NsisPlugin : InstallerPlugin
         auto smComment = extra(project, "startMenuComment", "");
         foreach (warning; startMenuShortcutWarnings(project))
         {
-            import std.stdio : stderr;
             stderr.writeln("warning: ", warning);
         }
+
         auto sb = appender!string();
-        sb.formattedWrite("!define PRODUCT_NAME \"%s\"\n", project.name);
-        sb.formattedWrite("!define PRODUCT_VERSION \"%s\"\n", project.version_);
-        sb.formattedWrite("!define PRODUCT_PUBLISHER \"%s\"\n", project.publisher);
-        sb.formattedWrite("!define PRODUCT_ID \"%s\"\n", uninstallKey(project));
-        auto regRoot = isMachine ? "HKLM" : "HKCU";
+        sb.formattedWrite("Unicode true\n");
+        if (compressor == "none")
+            sb.formattedWrite("SetCompress off\n");
+        else if (compressor.length)
+            sb.formattedWrite("SetCompressor %s\n", compressor);
+        sb.formattedWrite("!define PRODUCT_NAME \"%s\"\n", escapeNsisLiteral(project.name));
+        sb.formattedWrite("!define PRODUCT_VERSION \"%s\"\n", escapeNsisLiteral(project.version_));
+        sb.formattedWrite("!define PRODUCT_PUBLISHER \"%s\"\n", escapeNsisLiteral(project.publisher));
+        sb.formattedWrite("!define PRODUCT_ID \"%s\"\n", escapeNsisLiteral(uninstallKey(project)));
         sb.formattedWrite("Name \"${PRODUCT_NAME}\"\n");
-        sb.formattedWrite("OutFile \"%s\"\n", outFile);
-        sb.formattedWrite("InstallDir \"%s\"\n", installDir);
-        sb.formattedWrite("RequestExecutionLevel %s\n", execLevel);
+        sb.formattedWrite("OutFile \"%s\"\n", escapeNsisQuotesOnly(outFile));
+        sb.formattedWrite("InstallDir \"%s\"\n", escapeNsisQuotesOnly(installDir));
         sb.formattedWrite("!define UNINSTALL_KEY \"Software\\\\Microsoft\\\\Windows\\\\CurrentVersion\\\\Uninstall\\\\${PRODUCT_ID}\"\n");
+        sb.formattedWrite("InstallDirRegKey %s \"${UNINSTALL_KEY}\" \"InstallLocation\"\n", regRoot);
+        sb.formattedWrite("RequestExecutionLevel %s\n", execLevel);
         sb.formattedWrite("Page directory\n");
         sb.formattedWrite("Page instfiles\n");
         sb.formattedWrite("UninstPage uninstConfirm\n");
         sb.formattedWrite("UninstPage instfiles\n\n");
 
+        enum string stopProcsBlock =
+            "  ; Stop any running processes launched from $INSTDIR so upgrade/uninstall files are not locked\n"
+            ~ "  System::Call 'Kernel32::SetEnvironmentVariable(t \"IBEX_INSTDIR\", t \"$INSTDIR\")'\n"
+            ~ "  nsExec::Exec /TIMEOUT=5000 `\"$SYSDIR\\WindowsPowerShell\\v1.0\\powershell.exe\" -NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -Command \"$d=$env:IBEX_INSTDIR; if ($d -and (Test-Path -LiteralPath $d)) { $p=[IO.Path]::GetFullPath($d).TrimEnd([char]92)+[char]92; $procs=@(Get-Process | Where-Object { $_.Id -ne $PID -and (try { $_.Path -and [IO.Path]::GetFullPath($_.Path).StartsWith($p,[StringComparison]::OrdinalIgnoreCase) } catch { $false }) }); if ($procs.Count -gt 0) { $procs | Stop-Process -Force -ErrorAction SilentlyContinue; $procs | Wait-Process -Timeout 2 -ErrorAction SilentlyContinue } }\"`\n"
+            ~ "  Pop $0\n";
+
         sb.formattedWrite("Section \"Install\"\n");
+        sb.put(stopProcsBlock);
+        sb.formattedWrite("  SetOverwrite on\n");
         sb.formattedWrite("  SetOutPath \"$INSTDIR\"\n");
         if (project.files.canFind("*"))
         {
@@ -125,26 +163,37 @@ final class NsisPlugin : InstallerPlugin
         }
         else
         {
+            string curOutPath = "$INSTDIR";
             foreach (f; project.files)
             {
                 auto relWin = f.replace("/", `\`);
                 auto absCheck = buildPath(project.rootDir, f);
                 if (exists(absCheck) && isDir(absCheck))
                 {
-                    sb.formattedWrite("  SetOutPath \"$INSTDIR\\%s\"\n", relWin);
-                    sb.formattedWrite("  File /r \"..\\%s\\*.*\"\n", relWin);
+                    auto targetOut = `$INSTDIR\` ~ relWin;
+                    if (targetOut != curOutPath)
+                    {
+                        sb.formattedWrite("  SetOutPath \"%s\"\n", escapeNsisQuotesOnly(targetOut));
+                        curOutPath = targetOut;
+                    }
+                    sb.formattedWrite("  File /r \"..\\%s\\*.*\"\n", escapeNsisLiteral(relWin));
                 }
                 else
                 {
                     auto subDir = dirName(relWin);
-                    if (subDir.length && subDir != ".")
-                        sb.formattedWrite("  SetOutPath \"$INSTDIR\\%s\"\n", subDir);
-                    else
-                        sb.formattedWrite("  SetOutPath \"$INSTDIR\"\n");
-                    sb.formattedWrite("  File \"..\\%s\"\n", relWin);
+                    auto targetOut = (subDir.length && subDir != ".")
+                        ? (`$INSTDIR\` ~ subDir)
+                        : "$INSTDIR";
+                    if (targetOut != curOutPath)
+                    {
+                        sb.formattedWrite("  SetOutPath \"%s\"\n", escapeNsisQuotesOnly(targetOut));
+                        curOutPath = targetOut;
+                    }
+                    sb.formattedWrite("  File \"..\\%s\"\n", escapeNsisLiteral(relWin));
                 }
             }
-            sb.formattedWrite("  SetOutPath \"$INSTDIR\"\n");
+            if (curOutPath != "$INSTDIR")
+                sb.formattedWrite("  SetOutPath \"$INSTDIR\"\n");
         }
 
         if (shims.length > 0)
@@ -156,38 +205,51 @@ final class NsisPlugin : InstallerPlugin
             {
                 auto targetWin = s.target.replace("/", `\`);
                 sb.formattedWrite(
-                    "  nsExec::Exec '\"$SYSDIR\\WindowsPowerShell\\v1.0\\powershell.exe\" -NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File \"$INSTDIR\\register-osh-shim.ps1\" -Action Register -Command \"%s\" -TargetExe \"$INSTDIR\\%s\" -StubExe \"$INSTDIR\\osh-shim.exe\" -Owner \"ibex\" -Package \"%s\" -PackageVersion \"${PRODUCT_VERSION}\" -Scope %s'\n",
-                    s.command, targetWin, project.id, scopeArg
+                    "  nsExec::Exec /TIMEOUT=30000 `\"$SYSDIR\\WindowsPowerShell\\v1.0\\powershell.exe\" -NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File \"$INSTDIR\\register-osh-shim.ps1\" -Action Register -Command \"%s\" -TargetExe \"$INSTDIR\\%s\" -StubExe \"$INSTDIR\\osh-shim.exe\" -Owner \"ibex\" -Package \"%s\" -PackageVersion \"${PRODUCT_VERSION}\" -Scope %s`\n",
+                    escapeNsisLiteral(s.command), escapeNsisLiteral(targetWin), escapeNsisLiteral(project.id), scopeArg
                 );
+                sb.formattedWrite("  Pop $0\n");
             }
         }
         else if (legacyPath)
         {
+            auto hiveExpr = isAdmin ? "[Microsoft.Win32.Registry]::LocalMachine" : "[Microsoft.Win32.Registry]::CurrentUser";
+            auto regSubKey = isAdmin ? `SYSTEM\CurrentControlSet\Control\Session Manager\Environment` : "Environment";
             // Explicit SH-15 legacy escape hatch (path-mode "legacy-path") without third-party EnVar plugin.
             sb.formattedWrite("  ; Legacy PATH append (path-mode=legacy-path)\n");
-            sb.formattedWrite("  nsExec::Exec '\"$SYSDIR\\WindowsPowerShell\\v1.0\\powershell.exe\" -NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -Command \"$k=[Microsoft.Win32.Registry]::CurrentUser.OpenSubKey(''Environment'',$true); $t=$k.GetValueKind(''Path''); $v=[string]$k.GetValue(''Path'','''',[Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames); if (($v -split '';'') -notcontains ''$INSTDIR'') { $k.SetValue(''Path'', ($v.TrimEnd('';'')+'';$INSTDIR''), $t) }; $k.Close()\"'\n");
+            sb.formattedWrite("  System::Call 'Kernel32::SetEnvironmentVariable(t \"IBEX_INSTDIR\", t \"$INSTDIR\")'\n");
+            sb.formattedWrite(
+                "  nsExec::Exec /TIMEOUT=15000 `\"$SYSDIR\\WindowsPowerShell\\v1.0\\powershell.exe\" -NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -Command \"$d=$env:IBEX_INSTDIR; if ($d) { $norm=[IO.Path]::GetFullPath($d).TrimEnd([char]92); $k=%s.OpenSubKey('%s',$true); if ($k) { try { $t=$k.GetValueKind('Path') } catch { $t=[Microsoft.Win32.RegistryValueKind]::ExpandString }; $v=[string]$k.GetValue('Path','',[Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames); $parts=@($v -split ';' | Where-Object { -not [string]::IsNullOrWhiteSpace($_) }); $has=$false; foreach ($p in $parts) { if (([Environment]::ExpandEnvironmentVariables($p).Trim().TrimEnd([char]92)) -ieq $norm) { $has=$true; break } }; if (-not $has) { $newVal=(@($parts+$d) -join ';'); $k.SetValue('Path',$newVal,$t) }; $k.Close() } }\"`\n",
+                hiveExpr, regSubKey
+            );
+            sb.formattedWrite("  Pop $0\n");
+            sb.formattedWrite("  SendMessage 0xffff 0x001A 0 \"STR:Environment\" /TIMEOUT=5000\n");
         }
 
         if (wantShortcut)
         {
+            auto exeWin = escapeNsisLiteral(project.exe.replace("/", `\`));
+            auto smNameEsc = escapeNsisQuotesOnly(smName);
             sb.formattedWrite("\n  ; Start menu shortcut\n");
-            sb.formattedWrite("  SetShellVarContext %s\n", isMachine ? "all" : "current");
+            sb.formattedWrite("  SetShellVarContext %s\n", isAdmin ? "all" : "current");
             if (smComment.length)
                 sb.formattedWrite(
                     "  CreateShortcut \"$SMPROGRAMS\\%s.lnk\" \"$INSTDIR\\%s\" \"\" \"$INSTDIR\\%s\" 0 SW_SHOWNORMAL \"\" \"%s\"\n",
-                    smName, project.exe.replace("/", `\`), project.exe.replace("/", `\`), smComment);
+                    smNameEsc, exeWin, exeWin, escapeNsisLiteral(smComment));
             else
                 sb.formattedWrite("  CreateShortcut \"$SMPROGRAMS\\%s.lnk\" \"$INSTDIR\\%s\" \"\" \"$INSTDIR\\%s\" 0\n",
-                    smName, project.exe.replace("/", `\`), project.exe.replace("/", `\`));
+                    smNameEsc, exeWin, exeWin);
         }
 
         sb.formattedWrite("\n  ; Installed apps entry (Settings > Apps > Installed apps, and Programs and Features)\n");
         sb.formattedWrite("  WriteRegStr %s \"${UNINSTALL_KEY}\" \"DisplayName\" \"${PRODUCT_NAME}\"\n", regRoot);
         sb.formattedWrite("  WriteRegStr %s \"${UNINSTALL_KEY}\" \"DisplayVersion\" \"${PRODUCT_VERSION}\"\n", regRoot);
         sb.formattedWrite("  WriteRegStr %s \"${UNINSTALL_KEY}\" \"Publisher\" \"${PRODUCT_PUBLISHER}\"\n", regRoot);
+        if (project.description.length)
+            sb.formattedWrite("  WriteRegStr %s \"${UNINSTALL_KEY}\" \"Comments\" \"%s\"\n", regRoot, escapeNsisLiteral(project.description));
         if (project.exe.length)
             sb.formattedWrite("  WriteRegStr %s \"${UNINSTALL_KEY}\" \"DisplayIcon\" \"$INSTDIR\\%s\"\n", regRoot,
-                project.exe.replace("/", `\`));
+                escapeNsisLiteral(project.exe.replace("/", `\`)));
         sb.formattedWrite("  WriteRegStr %s \"${UNINSTALL_KEY}\" \"InstallLocation\" \"$INSTDIR\"\n", regRoot);
         sb.formattedWrite("  WriteRegStr %s \"${UNINSTALL_KEY}\" \"UninstallString\" '\"$INSTDIR\\uninstall.exe\"'\n", regRoot);
         sb.formattedWrite("  WriteRegStr %s \"${UNINSTALL_KEY}\" \"QuietUninstallString\" '\"$INSTDIR\\uninstall.exe\" /S'\n", regRoot);
@@ -197,17 +259,31 @@ final class NsisPlugin : InstallerPlugin
         sb.formattedWrite("SectionEnd\n\n");
 
         sb.formattedWrite("Section \"Uninstall\"\n");
+        sb.put(stopProcsBlock);
         foreach (s; shims)
         {
             sb.formattedWrite(
-                "  nsExec::Exec '\"$SYSDIR\\WindowsPowerShell\\v1.0\\powershell.exe\" -NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File \"$INSTDIR\\register-osh-shim.ps1\" -Action Unregister -Command \"%s\" -Owner \"ibex\" -Scope %s'\n",
-                s.command, scopeArg
+                "  nsExec::Exec /TIMEOUT=30000 `\"$SYSDIR\\WindowsPowerShell\\v1.0\\powershell.exe\" -NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File \"$INSTDIR\\register-osh-shim.ps1\" -Action Unregister -Command \"%s\" -Owner \"ibex\" -Package \"%s\" -Scope %s`\n",
+                escapeNsisLiteral(s.command), escapeNsisLiteral(project.id), scopeArg
             );
+            sb.formattedWrite("  Pop $0\n");
+        }
+        if (shims.length == 0 && legacyPath)
+        {
+            auto hiveExpr = isAdmin ? "[Microsoft.Win32.Registry]::LocalMachine" : "[Microsoft.Win32.Registry]::CurrentUser";
+            auto regSubKey = isAdmin ? `SYSTEM\CurrentControlSet\Control\Session Manager\Environment` : "Environment";
+            sb.formattedWrite("  System::Call 'Kernel32::SetEnvironmentVariable(t \"IBEX_INSTDIR\", t \"$INSTDIR\")'\n");
+            sb.formattedWrite(
+                "  nsExec::Exec /TIMEOUT=15000 `\"$SYSDIR\\WindowsPowerShell\\v1.0\\powershell.exe\" -NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -Command \"$d=$env:IBEX_INSTDIR; if ($d) { $norm=[IO.Path]::GetFullPath($d).TrimEnd([char]92); $k=%s.OpenSubKey('%s',$true); if ($k) { try { $t=$k.GetValueKind('Path') } catch { $t=[Microsoft.Win32.RegistryValueKind]::ExpandString }; $v=[string]$k.GetValue('Path','',[Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames); $parts=@($v -split ';' | Where-Object { -not [string]::IsNullOrWhiteSpace($_) -and (([Environment]::ExpandEnvironmentVariables($_).Trim().TrimEnd([char]92)) -ine $norm) }); $k.SetValue('Path',($parts -join ';'),$t); $k.Close() } }\"`\n",
+                hiveExpr, regSubKey
+            );
+            sb.formattedWrite("  Pop $0\n");
+            sb.formattedWrite("  SendMessage 0xffff 0x001A 0 \"STR:Environment\" /TIMEOUT=5000\n");
         }
         if (wantShortcut)
         {
-            sb.formattedWrite("  SetShellVarContext %s\n", isMachine ? "all" : "current");
-            sb.formattedWrite("  Delete \"$SMPROGRAMS\\%s.lnk\"\n", smName);
+            sb.formattedWrite("  SetShellVarContext %s\n", isAdmin ? "all" : "current");
+            sb.formattedWrite("  Delete \"$SMPROGRAMS\\%s.lnk\"\n", escapeNsisQuotesOnly(smName));
         }
         sb.formattedWrite("  DeleteRegKey %s \"${UNINSTALL_KEY}\"\n", regRoot);
         sb.formattedWrite("  RMDir /r \"$INSTDIR\"\n");
@@ -220,15 +296,33 @@ final class NsisPlugin : InstallerPlugin
     string build(const ref InstallerProject project, string outDir)
     {
         auto msg = emitSources(project, outDir);
+        if (effectiveShims(project).length > 0 && !exists(buildPath(outDir, "osh-shim.exe")))
+        {
+            throw new Exception(msg ~ "\nosh-shim.exe not found; build with `dub build -c osh-shim` or set OSH_SHIM_STUB.");
+        }
         auto tool = detectTool();
         if (!tool.length)
             throw new Exception(msg ~ "\nmakensis not found — run: ibex plugins install-tool nsis");
         auto nsi = buildPath(outDir, project.name ~ ".nsi");
-        auto r = executeShell(`"` ~ tool ~ `" "` ~ nsi ~ `"`, null, Config.suppressConsole);
+        auto r = execute([tool, nsi], null, Config.suppressConsole);
         if (r.status != 0)
             throw new Exception(msg ~ "\nmakensis failed (exit " ~ toStr(r.status) ~ "):\n" ~ r.output);
         return msg ~ "\n" ~ r.output;
     }
+}
+
+private string escapeNsisLiteral(string s) pure @safe
+{
+    return s.replace("$", "$$")
+            .replace(`"`, `$\"`)
+            .replace("\r", `$\r`)
+            .replace("\n", `$\n`)
+            .replace("\t", `$\t`);
+}
+
+private string escapeNsisQuotesOnly(string s) pure @safe
+{
+    return s.replace(`"`, `$\"`);
 }
 
 
@@ -271,17 +365,21 @@ unittest
     p.exe = "sample.exe";
     p.appKind = "gui";
     p.addToPath = true;
-    p.files = ["sample.exe"];
+    p.files = ["sample.exe", "README.md"];
 
     auto plug = new NsisPlugin();
     auto outDir = buildPath(tmp, "dist");
     plug.emitSources(p, outDir);
     auto nsiText = readText(buildPath(outDir, "SampleTool.nsi"));
+    assert(nsiText.canFind("Unicode true"));
+    assert(nsiText.canFind("SetCompressor lzma"));
+    assert(nsiText.canFind(`InstallDirRegKey HKCU "${UNINSTALL_KEY}" "InstallLocation"`));
     assert(!nsiText.canFind(`$PROGRAMFILES\\`));
     assert(!nsiText.canFind(`..\\`));
     assert(nsiText.canFind(`$LOCALAPPDATA\${PRODUCT_NAME}`));
     assert(nsiText.canFind("register-osh-shim.ps1"));
-    assert(nsiText.canFind("nsExec::Exec"));
+    assert(nsiText.canFind("nsExec::Exec /TIMEOUT="));
+    assert(nsiText.canFind("Pop $0"));
     assert(!nsiText.canFind("ExecWait"));
     assert(nsiText.canFind("-NonInteractive -WindowStyle Hidden"));
     assert(nsiText.canFind(`Section "Uninstall"`));
@@ -291,6 +389,30 @@ unittest
     assert(nsiText.canFind(`!define PRODUCT_ID "org.devcentr.sample"`));
     assert(nsiText.canFind(`Delete "$SMPROGRAMS\${PRODUCT_NAME}.lnk"`));
     assert(nsiText.canFind(`DeleteRegKey HKCU "${UNINSTALL_KEY}"`));
+
+    // Deduplicated SetOutPath for consecutive root files: only 1 SetOutPath "$INSTDIR"
+    import std.algorithm : count;
+    assert(nsiText.count(`SetOutPath "$INSTDIR"`) == 1);
+
+    // legacy-path with machine scope uses backtick quoting, LocalMachine, and uninstall removal
+    InstallerProject lp;
+    lp.rootDir = tmp;
+    lp.name = "LegacyTool";
+    lp.id = "org.devcentr.legacy";
+    lp.version_ = "0.1.0";
+    lp.publisher = "DevCentr";
+    lp.addToPath = true;
+    lp.pathMode = "legacy-path";
+    lp.shimScope = "machine";
+    lp.files = ["*"];
+    plug.emitSources(lp, outDir);
+    auto lpText = readText(buildPath(outDir, "LegacyTool.nsi"));
+    assert(lpText.canFind("[Microsoft.Win32.Registry]::LocalMachine"));
+    assert(!lpText.canFind("''Environment''"));
+    assert(lpText.canFind(`InstallDirRegKey HKLM "${UNINSTALL_KEY}" "InstallLocation"`));
+    assert(lpText.canFind(`SendMessage 0xffff 0x001A 0 "STR:Environment" /TIMEOUT=5000`));
+    // Both Install and Uninstall touch PATH in legacy-path mode
+    assert(lpText.count(`SendMessage 0xffff 0x001A 0 "STR:Environment"`) == 2);
 }
 
 unittest

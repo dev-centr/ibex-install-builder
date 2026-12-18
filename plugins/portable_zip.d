@@ -7,7 +7,8 @@ import std.algorithm : canFind, endsWith;
 import std.array : appender, replace;
 import std.file : exists, mkdirRecurse, dirEntries, SpanMode, read, write, isDir, isFile;
 import std.format : formattedWrite;
-import std.path : buildPath, baseName, relativePath;
+import std.path : absolutePath, baseName, buildNormalizedPath, buildPath, relativePath;
+import std.stdio : stderr;
 import std.string : startsWith, toLower;
 import std.zip;
 
@@ -41,6 +42,7 @@ final class PortableZipPlugin : InstallerPlugin
         if (!exists(outDir))
             mkdirRecurse(outDir);
         auto outFile = buildPath(outDir, project.name ~ "-" ~ project.version_ ~ ".zip");
+        auto normOutFile = buildNormalizedPath(absolutePath(outFile)).toLower();
         auto zip = new ZipArchive();
         auto root = project.rootDir;
 
@@ -58,8 +60,11 @@ final class PortableZipPlugin : InstallerPlugin
         {
             if (!exists(absPath) || !isFile(absPath))
                 return;
+            auto normAbs = buildNormalizedPath(absolutePath(absPath)).toLower();
+            if (normAbs == normOutFile)
+                return;
             auto rel = relativePath(absPath, root).replace(`\`, "/");
-            if (rel == "dist" || rel.startsWith("dist/") || rel == "installer.kdl" || rel == "ci-runner.sdl" || rel.endsWith(".zip"))
+            if (rel == "dist" || rel.startsWith("dist/") || rel == "installer.kdl" || rel == "ci-runner.sdl")
                 return;
             addBytes(rel, cast(const(ubyte)[]) read(absPath));
         }
@@ -103,7 +108,10 @@ final class PortableZipPlugin : InstallerPlugin
             auto stub = findDispatcherStub();
             if (stub.length > 0 && exists(stub))
                 addBytes("osh-shim.exe", cast(const(ubyte)[]) read(stub));
+            else
+                stderr.writeln("warning: osh-shim.exe not found; install-shim.ps1 in portable-zip will require -StubExe or osh-shim.exe.");
 
+            auto escSq = (string s) => s.replace("'", "''");
             auto reg = appender!string();
             reg.formattedWrite("# Register %s CLI shim(s) via FreeCLI SH-n (no per-app PATH pollution)\n", project.name);
             reg.formattedWrite("$ErrorActionPreference = 'Stop'\n");
@@ -112,7 +120,7 @@ final class PortableZipPlugin : InstallerPlugin
                 auto targetWin = s.target.replace("/", `\`);
                 reg.formattedWrite(
                     "& (Join-Path $PSScriptRoot 'register-osh-shim.ps1') -Action Register -Command '%s' -TargetExe (Join-Path $PSScriptRoot '%s') -StubExe (Join-Path $PSScriptRoot 'osh-shim.exe') -Owner 'ibex' -Package '%s' -PackageVersion '%s' -Scope %s\n",
-                    s.command, targetWin, project.id, project.version_, scopeArg
+                    escSq(s.command), escSq(targetWin), escSq(project.id), escSq(project.version_), scopeArg
                 );
             }
             addBytes("install-shim.ps1", cast(const(ubyte)[]) reg.data);
@@ -123,8 +131,8 @@ final class PortableZipPlugin : InstallerPlugin
             foreach (s; shims)
             {
                 unreg.formattedWrite(
-                    "& (Join-Path $PSScriptRoot 'register-osh-shim.ps1') -Action Unregister -Command '%s' -Owner 'ibex' -Scope %s\n",
-                    s.command, scopeArg
+                    "& (Join-Path $PSScriptRoot 'register-osh-shim.ps1') -Action Unregister -Command '%s' -Owner 'ibex' -Package '%s' -Scope %s\n",
+                    escSq(s.command), escSq(project.id), scopeArg
                 );
             }
             addBytes("uninstall-shim.ps1", cast(const(ubyte)[]) unreg.data);
@@ -146,10 +154,12 @@ unittest
     auto tmp = buildPath(tempDir(), "ibex-zip-test");
     if (exists(tmp)) rmdirRecurse(tmp);
     mkdirRecurse(buildPath(tmp, "bin"));
+    mkdirRecurse(buildPath(tmp, "assets"));
     scope (exit) if (exists(tmp)) rmdirRecurse(tmp);
 
     write(buildPath(tmp, "bin", "demo.exe"), "fake-exe");
     write(buildPath(tmp, "distribution.txt"), "keep-me");
+    write(buildPath(tmp, "assets", "sample.zip"), "keep-zip-asset");
 
     InstallerProject p;
     p.rootDir = tmp;
@@ -166,6 +176,7 @@ unittest
     auto archive = new ZipArchive(read(buildPath(outDir, "DemoZip-0.1.0.zip")));
     assert("bin/demo.exe" in archive.directory);
     assert("distribution.txt" in archive.directory);
+    assert("assets/sample.zip" in archive.directory);
     assert("register-osh-shim.ps1" in archive.directory);
     assert("install-shim.ps1" in archive.directory);
     assert("uninstall-shim.ps1" in archive.directory);
