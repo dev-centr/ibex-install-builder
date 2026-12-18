@@ -148,9 +148,13 @@ final class NsisPlugin : InstallerPlugin
         sb.formattedWrite("UninstPage instfiles\n\n");
 
         enum string stopProcsBlock =
-            "  ; Stop any running processes launched from $INSTDIR so upgrade/uninstall files are not locked\n"
+            "  ; Resolve native 64-bit PowerShell when running under 32-bit WOW64 so Get-Process reads 64-bit process paths\n"
+            ~ "  StrCpy $R9 \"$SYSDIR\\WindowsPowerShell\\v1.0\\powershell.exe\"\n"
+            ~ "  IfFileExists \"$WINDIR\\Sysnative\\WindowsPowerShell\\v1.0\\powershell.exe\" 0 +2\n"
+            ~ "  StrCpy $R9 \"$WINDIR\\Sysnative\\WindowsPowerShell\\v1.0\\powershell.exe\"\n"
+            ~ "  ; Stop any running processes launched from $INSTDIR so upgrade/uninstall files are not locked\n"
             ~ "  System::Call 'Kernel32::SetEnvironmentVariable(t \"IBEX_INSTDIR\", t \"$INSTDIR\")'\n"
-            ~ "  nsExec::Exec /TIMEOUT=5000 `\"$SYSDIR\\WindowsPowerShell\\v1.0\\powershell.exe\" -NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -Command \"$$d=$$env:IBEX_INSTDIR; if ($$d -and (Test-Path -LiteralPath $$d)) { $$p=[IO.Path]::GetFullPath($$d).TrimEnd([char]92)+[char]92; $$procs=@(Get-Process | Where-Object { $$_.Id -ne $$PID -and (try { $$_.Path -and [IO.Path]::GetFullPath($$_.Path).StartsWith($$p,[StringComparison]::OrdinalIgnoreCase) } catch { $$false }) }); if ($$procs.Count -gt 0) { $$procs | Stop-Process -Force -ErrorAction SilentlyContinue; $$procs | Wait-Process -Timeout 2 -ErrorAction SilentlyContinue } }\"`\n"
+            ~ "  nsExec::Exec /TIMEOUT=25000 `\"$R9\" -NoProfile -InputFormat None -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -Command \"$$d=$$env:IBEX_INSTDIR; if ($$d -and (Test-Path -LiteralPath $$d)) { $$p=[IO.Path]::GetFullPath($$d).TrimEnd([char]92)+[char]92; $$procs=@(Get-Process | Where-Object { $$_.Id -ne $$PID -and $$_.Path -and [IO.Path]::GetFullPath($$_.Path).StartsWith($$p,[StringComparison]::OrdinalIgnoreCase) }); if ($$procs.Count -gt 0) { $$procs | Stop-Process -Force -ErrorAction SilentlyContinue; $$procs | Wait-Process -Timeout 2 -ErrorAction SilentlyContinue } }\"`\n"
             ~ "  Pop $0\n";
 
         sb.formattedWrite("Section \"Install\"\n");
@@ -205,7 +209,7 @@ final class NsisPlugin : InstallerPlugin
             {
                 auto targetWin = s.target.replace("/", `\`);
                 sb.formattedWrite(
-                    "  nsExec::Exec /TIMEOUT=30000 `\"$SYSDIR\\WindowsPowerShell\\v1.0\\powershell.exe\" -NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File \"$INSTDIR\\register-osh-shim.ps1\" -Action Register -Command \"%s\" -TargetExe \"$INSTDIR\\%s\" -StubExe \"$INSTDIR\\osh-shim.exe\" -Owner \"ibex\" -Package \"%s\" -PackageVersion \"${PRODUCT_VERSION}\" -Scope %s`\n",
+                    "  nsExec::Exec /TIMEOUT=30000 `\"$R9\" -NoProfile -InputFormat None -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File \"$INSTDIR\\register-osh-shim.ps1\" -Action Register -Command \"%s\" -TargetExe \"$INSTDIR\\%s\" -StubExe \"$INSTDIR\\osh-shim.exe\" -Owner \"ibex\" -Package \"%s\" -PackageVersion \"${PRODUCT_VERSION}\" -Scope %s`\n",
                     escapeNsisLiteral(s.command), escapeNsisLiteral(targetWin), escapeNsisLiteral(project.id), scopeArg
                 );
                 sb.formattedWrite("  Pop $0\n");
@@ -219,7 +223,7 @@ final class NsisPlugin : InstallerPlugin
             sb.formattedWrite("  ; Legacy PATH append (path-mode=legacy-path)\n");
             sb.formattedWrite("  System::Call 'Kernel32::SetEnvironmentVariable(t \"IBEX_INSTDIR\", t \"$INSTDIR\")'\n");
             sb.formattedWrite(
-                "  nsExec::Exec /TIMEOUT=15000 `\"$SYSDIR\\WindowsPowerShell\\v1.0\\powershell.exe\" -NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -Command \"$$d=$$env:IBEX_INSTDIR; if ($$d) { $$norm=[IO.Path]::GetFullPath($$d).TrimEnd([char]92); $$k=%s.OpenSubKey('%s',$$true); if ($$k) { try { $$t=$$k.GetValueKind('Path') } catch { $$t=[Microsoft.Win32.RegistryValueKind]::ExpandString }; $$v=[string]$$k.GetValue('Path','',[Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames); $$parts=@($$v -split ';' | Where-Object { -not [string]::IsNullOrWhiteSpace($$_) }); $$has=$$false; foreach ($$p in $$parts) { if (([Environment]::ExpandEnvironmentVariables($$p).Trim().TrimEnd([char]92)) -ieq $$norm) { $$has=$$true; break } }; if (-not $$has) { $$newVal=(@($$parts+$$d) -join ';'); $$k.SetValue('Path',$$newVal,$$t) }; $$k.Close() } }\"`\n",
+                "  nsExec::Exec /TIMEOUT=25000 `\"$R9\" -NoProfile -InputFormat None -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -Command \"$$d=$$env:IBEX_INSTDIR; if ($$d) { $$norm=[IO.Path]::GetFullPath($$d).TrimEnd([char]92); $$k=%s.OpenSubKey('%s',$$true); if ($$k) { try { $$t=$$k.GetValueKind('Path') } catch { $$t=[Microsoft.Win32.RegistryValueKind]::ExpandString }; $$v=[string]$$k.GetValue('Path','',[Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames); $$parts=@($$v -split ';' | Where-Object { -not [string]::IsNullOrWhiteSpace($$_) }); $$has=$$false; foreach ($$p in $$parts) { if (([Environment]::ExpandEnvironmentVariables($$p).Trim().TrimEnd([char]92)) -ieq $$norm) { $$has=$$true; break } }; if (-not $$has) { $$newVal=(@($$parts+$$d) -join ';'); $$k.SetValue('Path',$$newVal,$$t) }; $$k.Close() } }\"`\n",
                 hiveExpr, regSubKey
             );
             sb.formattedWrite("  Pop $0\n");
@@ -244,7 +248,7 @@ final class NsisPlugin : InstallerPlugin
             sb.formattedWrite("  System::Call 'shell32::SHChangeNotify(i 0x00002000, i 0x0005, w \"$SMPROGRAMS\\%s.lnk\", i 0)'\n", smNameEsc);
             sb.formattedWrite("  System::Call 'shell32::SHChangeNotify(i 0x00001000, i 0x0005, w \"$SMPROGRAMS\", i 0)'\n");
             sb.formattedWrite("  System::Call 'shell32::SHChangeNotify(i 0x08000000, i 0x0000, i 0, i 0)'\n");
-            sb.put("  nsExec::Exec /TIMEOUT=8000 `\"$SYSDIR\\WindowsPowerShell\\v1.0\\powershell.exe\" -NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -Command \"$$d=@('Microsoft.Windows.StartMenuExperienceHost_*','MicrosoftWindows.Client.CBS_*','Microsoft.Windows.Search_*')|%{Join-Path $$env:LOCALAPPDATA ('Packages\\'+$$_+'\\TempState')}|Resolve-Path -EA 0;if($$d){for($$i=0;$$i -lt 2;$$i++){Stop-Process -Name StartMenuExperienceHost,SearchHost -Force -EA 0;sleep -m 250;$$l=0;foreach($$p in $$d){gci -LiteralPath $$p.ProviderPath -File -EA 0|?{$$_.Name -like 'TileCache_*' -or $$_.Name -like '*UnifiedTileModelCache.dat'}|%{rm -LiteralPath $$_.FullName -Force -EA 0;if(Test-Path -LiteralPath $$_.FullName){$$l++}}};if(!$$l){break}}}\"`\n");
+            sb.put("  nsExec::Exec /TIMEOUT=25000 `\"$R9\" -NoProfile -InputFormat None -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -Command \"$$d=@('Microsoft.Windows.StartMenuExperienceHost_*','MicrosoftWindows.Client.CBS_*','Microsoft.Windows.Search_*')|%{Join-Path $$env:LOCALAPPDATA ('Packages\\'+$$_+'\\TempState')}|Resolve-Path -EA 0;if($$d){for($$i=0;$$i -lt 2;$$i++){Stop-Process -Name StartMenuExperienceHost,SearchHost -Force -EA 0;sleep -m 250;$$l=0;foreach($$p in $$d){gci -LiteralPath $$p.ProviderPath -File -EA 0|?{$$_.Name -like 'TileCache_*' -or $$_.Name -like '*UnifiedTileModelCache.dat'}|%{rm -LiteralPath $$_.FullName -Force -EA 0;if(Test-Path -LiteralPath $$_.FullName){$$l++}}};if(!$$l){break}}}\"`\n");
             sb.put("  Pop $0\n");
             sb.put("  nsExec::Exec /TIMEOUT=3000 `\"$SYSDIR\\ie4uinit.exe\" -show`\n");
             sb.put("  Pop $0\n");
@@ -272,7 +276,7 @@ final class NsisPlugin : InstallerPlugin
         foreach (s; shims)
         {
             sb.formattedWrite(
-                "  nsExec::Exec /TIMEOUT=30000 `\"$SYSDIR\\WindowsPowerShell\\v1.0\\powershell.exe\" -NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File \"$INSTDIR\\register-osh-shim.ps1\" -Action Unregister -Command \"%s\" -Owner \"ibex\" -Package \"%s\" -Scope %s`\n",
+                "  nsExec::Exec /TIMEOUT=30000 `\"$R9\" -NoProfile -InputFormat None -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File \"$INSTDIR\\register-osh-shim.ps1\" -Action Unregister -Command \"%s\" -Owner \"ibex\" -Package \"%s\" -Scope %s`\n",
                 escapeNsisLiteral(s.command), escapeNsisLiteral(project.id), scopeArg
             );
             sb.formattedWrite("  Pop $0\n");
@@ -283,7 +287,7 @@ final class NsisPlugin : InstallerPlugin
             auto regSubKey = isAdmin ? `SYSTEM\CurrentControlSet\Control\Session Manager\Environment` : "Environment";
             sb.formattedWrite("  System::Call 'Kernel32::SetEnvironmentVariable(t \"IBEX_INSTDIR\", t \"$INSTDIR\")'\n");
             sb.formattedWrite(
-                "  nsExec::Exec /TIMEOUT=15000 `\"$SYSDIR\\WindowsPowerShell\\v1.0\\powershell.exe\" -NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -Command \"$$d=$$env:IBEX_INSTDIR; if ($$d) { $$norm=[IO.Path]::GetFullPath($$d).TrimEnd([char]92); $$k=%s.OpenSubKey('%s',$$true); if ($$k) { try { $$t=$$k.GetValueKind('Path') } catch { $$t=[Microsoft.Win32.RegistryValueKind]::ExpandString }; $$v=[string]$$k.GetValue('Path','',[Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames); $$parts=@($$v -split ';' | Where-Object { -not [string]::IsNullOrWhiteSpace($$_) -and (([Environment]::ExpandEnvironmentVariables($$_).Trim().TrimEnd([char]92)) -ine $$norm) }); $$k.SetValue('Path',($$parts -join ';'),$$t); $$k.Close() } }\"`\n",
+                "  nsExec::Exec /TIMEOUT=25000 `\"$R9\" -NoProfile -InputFormat None -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -Command \"$$d=$$env:IBEX_INSTDIR; if ($$d) { $$norm=[IO.Path]::GetFullPath($$d).TrimEnd([char]92); $$k=%s.OpenSubKey('%s',$$true); if ($$k) { try { $$t=$$k.GetValueKind('Path') } catch { $$t=[Microsoft.Win32.RegistryValueKind]::ExpandString }; $$v=[string]$$k.GetValue('Path','',[Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames); $$parts=@($$v -split ';' | Where-Object { -not [string]::IsNullOrWhiteSpace($$_) -and (([Environment]::ExpandEnvironmentVariables($$_).Trim().TrimEnd([char]92)) -ine $$norm) }); $$k.SetValue('Path',($$parts -join ';'),$$t); $$k.Close() } }\"`\n",
                 hiveExpr, regSubKey
             );
             sb.formattedWrite("  Pop $0\n");
@@ -403,6 +407,10 @@ unittest
     assert(nsiText.canFind(`SHChangeNotify(i 0x00002000, i 0x0005, w "$SMPROGRAMS\${PRODUCT_NAME}.lnk", i 0)`));
     assert(nsiText.canFind(`SHChangeNotify(i 0x00001000, i 0x0005, w "$SMPROGRAMS", i 0)`));
     assert(nsiText.canFind(`SHChangeNotify(i 0x08000000, i 0x0000, i 0, i 0)`));
+    assert(nsiText.canFind("-InputFormat None"));
+    assert(nsiText.canFind(`$WINDIR\Sysnative\WindowsPowerShell\v1.0\powershell.exe`));
+    assert(nsiText.canFind("/TIMEOUT=25000"));
+    assert(!nsiText.canFind("(try "));
     assert(nsiText.canFind("Microsoft.Windows.StartMenuExperienceHost_*"));
     assert(!nsiText.canFind("%%{"));
     assert(nsiText.canFind("TileCache_*"));
