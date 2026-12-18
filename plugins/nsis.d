@@ -150,7 +150,7 @@ final class NsisPlugin : InstallerPlugin
         enum string stopProcsBlock =
             "  ; Stop any running processes launched from $INSTDIR so upgrade/uninstall files are not locked\n"
             ~ "  System::Call 'Kernel32::SetEnvironmentVariable(t \"IBEX_INSTDIR\", t \"$INSTDIR\")'\n"
-            ~ "  nsExec::Exec /TIMEOUT=5000 `\"$SYSDIR\\WindowsPowerShell\\v1.0\\powershell.exe\" -NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -Command \"$d=$env:IBEX_INSTDIR; if ($d -and (Test-Path -LiteralPath $d)) { $p=[IO.Path]::GetFullPath($d).TrimEnd([char]92)+[char]92; $procs=@(Get-Process | Where-Object { $_.Id -ne $PID -and (try { $_.Path -and [IO.Path]::GetFullPath($_.Path).StartsWith($p,[StringComparison]::OrdinalIgnoreCase) } catch { $false }) }); if ($procs.Count -gt 0) { $procs | Stop-Process -Force -ErrorAction SilentlyContinue; $procs | Wait-Process -Timeout 2 -ErrorAction SilentlyContinue } }\"`\n"
+            ~ "  nsExec::Exec /TIMEOUT=5000 `\"$SYSDIR\\WindowsPowerShell\\v1.0\\powershell.exe\" -NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -Command \"$$d=$$env:IBEX_INSTDIR; if ($$d -and (Test-Path -LiteralPath $$d)) { $$p=[IO.Path]::GetFullPath($$d).TrimEnd([char]92)+[char]92; $$procs=@(Get-Process | Where-Object { $$_.Id -ne $$PID -and (try { $$_.Path -and [IO.Path]::GetFullPath($$_.Path).StartsWith($$p,[StringComparison]::OrdinalIgnoreCase) } catch { $$false }) }); if ($$procs.Count -gt 0) { $$procs | Stop-Process -Force -ErrorAction SilentlyContinue; $$procs | Wait-Process -Timeout 2 -ErrorAction SilentlyContinue } }\"`\n"
             ~ "  Pop $0\n";
 
         sb.formattedWrite("Section \"Install\"\n");
@@ -219,7 +219,7 @@ final class NsisPlugin : InstallerPlugin
             sb.formattedWrite("  ; Legacy PATH append (path-mode=legacy-path)\n");
             sb.formattedWrite("  System::Call 'Kernel32::SetEnvironmentVariable(t \"IBEX_INSTDIR\", t \"$INSTDIR\")'\n");
             sb.formattedWrite(
-                "  nsExec::Exec /TIMEOUT=15000 `\"$SYSDIR\\WindowsPowerShell\\v1.0\\powershell.exe\" -NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -Command \"$d=$env:IBEX_INSTDIR; if ($d) { $norm=[IO.Path]::GetFullPath($d).TrimEnd([char]92); $k=%s.OpenSubKey('%s',$true); if ($k) { try { $t=$k.GetValueKind('Path') } catch { $t=[Microsoft.Win32.RegistryValueKind]::ExpandString }; $v=[string]$k.GetValue('Path','',[Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames); $parts=@($v -split ';' | Where-Object { -not [string]::IsNullOrWhiteSpace($_) }); $has=$false; foreach ($p in $parts) { if (([Environment]::ExpandEnvironmentVariables($p).Trim().TrimEnd([char]92)) -ieq $norm) { $has=$true; break } }; if (-not $has) { $newVal=(@($parts+$d) -join ';'); $k.SetValue('Path',$newVal,$t) }; $k.Close() } }\"`\n",
+                "  nsExec::Exec /TIMEOUT=15000 `\"$SYSDIR\\WindowsPowerShell\\v1.0\\powershell.exe\" -NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -Command \"$$d=$$env:IBEX_INSTDIR; if ($$d) { $$norm=[IO.Path]::GetFullPath($$d).TrimEnd([char]92); $$k=%s.OpenSubKey('%s',$$true); if ($$k) { try { $$t=$$k.GetValueKind('Path') } catch { $$t=[Microsoft.Win32.RegistryValueKind]::ExpandString }; $$v=[string]$$k.GetValue('Path','',[Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames); $$parts=@($$v -split ';' | Where-Object { -not [string]::IsNullOrWhiteSpace($$_) }); $$has=$$false; foreach ($$p in $$parts) { if (([Environment]::ExpandEnvironmentVariables($$p).Trim().TrimEnd([char]92)) -ieq $$norm) { $$has=$$true; break } }; if (-not $$has) { $$newVal=(@($$parts+$$d) -join ';'); $$k.SetValue('Path',$$newVal,$$t) }; $$k.Close() } }\"`\n",
                 hiveExpr, regSubKey
             );
             sb.formattedWrite("  Pop $0\n");
@@ -274,7 +274,7 @@ final class NsisPlugin : InstallerPlugin
             auto regSubKey = isAdmin ? `SYSTEM\CurrentControlSet\Control\Session Manager\Environment` : "Environment";
             sb.formattedWrite("  System::Call 'Kernel32::SetEnvironmentVariable(t \"IBEX_INSTDIR\", t \"$INSTDIR\")'\n");
             sb.formattedWrite(
-                "  nsExec::Exec /TIMEOUT=15000 `\"$SYSDIR\\WindowsPowerShell\\v1.0\\powershell.exe\" -NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -Command \"$d=$env:IBEX_INSTDIR; if ($d) { $norm=[IO.Path]::GetFullPath($d).TrimEnd([char]92); $k=%s.OpenSubKey('%s',$true); if ($k) { try { $t=$k.GetValueKind('Path') } catch { $t=[Microsoft.Win32.RegistryValueKind]::ExpandString }; $v=[string]$k.GetValue('Path','',[Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames); $parts=@($v -split ';' | Where-Object { -not [string]::IsNullOrWhiteSpace($_) -and (([Environment]::ExpandEnvironmentVariables($_).Trim().TrimEnd([char]92)) -ine $norm) }); $k.SetValue('Path',($parts -join ';'),$t); $k.Close() } }\"`\n",
+                "  nsExec::Exec /TIMEOUT=15000 `\"$SYSDIR\\WindowsPowerShell\\v1.0\\powershell.exe\" -NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -Command \"$$d=$$env:IBEX_INSTDIR; if ($$d) { $$norm=[IO.Path]::GetFullPath($$d).TrimEnd([char]92); $$k=%s.OpenSubKey('%s',$$true); if ($$k) { try { $$t=$$k.GetValueKind('Path') } catch { $$t=[Microsoft.Win32.RegistryValueKind]::ExpandString }; $$v=[string]$$k.GetValue('Path','',[Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames); $$parts=@($$v -split ';' | Where-Object { -not [string]::IsNullOrWhiteSpace($$_) -and (([Environment]::ExpandEnvironmentVariables($$_).Trim().TrimEnd([char]92)) -ine $$norm) }); $$k.SetValue('Path',($$parts -join ';'),$$t); $$k.Close() } }\"`\n",
                 hiveExpr, regSubKey
             );
             sb.formattedWrite("  Pop $0\n");
@@ -379,6 +379,7 @@ unittest
     assert(nsiText.canFind(`$LOCALAPPDATA\${PRODUCT_NAME}`));
     assert(nsiText.canFind("register-osh-shim.ps1"));
     assert(nsiText.canFind("nsExec::Exec /TIMEOUT="));
+    assert(nsiText.canFind("$$d=$$env:IBEX_INSTDIR"));
     assert(nsiText.canFind("Pop $0"));
     assert(!nsiText.canFind("ExecWait"));
     assert(nsiText.canFind("-NonInteractive -WindowStyle Hidden"));
