@@ -10,7 +10,7 @@
 	"importPaths": ["source", "plugins"],
 	"versions": ["EasyInstallerBuiltinPlugins"],
 	"dependencies": {
-		"kdl": { "path": "../../dlang-supplemental/kdl-d" }
+		"kdl": "~>0.2.1"
 	},
 	"configurations": [
 		{
