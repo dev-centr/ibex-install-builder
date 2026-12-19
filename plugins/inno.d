@@ -1,7 +1,7 @@
 module easyinstaller.plugins.inno;
 
 import easyinstaller.plugin;
-import easyinstaller.project : CliShimSpec, InstallerProject, effectiveShims, extra, extraFlag, startMenuShortcutWarnings, useLegacyRawPath, wantsStartMenuShortcut;
+import easyinstaller.project : CliShimSpec, InstallerProject, effectiveShims, extra, extraFlag, filesIncludeName, startMenuShortcutWarnings, useLegacyRawPath, wantsStartMenuShortcut, writeUpdateConfigFile;
 import easyinstaller.shim_registry : stageOshShimAssets;
 import std.algorithm : canFind;
 import std.array : appender;
@@ -120,6 +120,10 @@ final class InnoPlugin : InstallerPlugin
         foreach (warning; startMenuShortcutWarnings(project))
             stderr.writeln("warning: ", warning);
 
+        auto hasUpdates = project.updates.configured;
+        if (hasUpdates)
+            writeUpdateConfigFile(project, buildPath(outDir, "update-config.kdl"));
+
         if (shims.length > 0)
         {
             auto staged = stageOshShimAssets(outDir, shims[0].command, project.id);
@@ -167,6 +171,12 @@ final class InnoPlugin : InstallerPlugin
                     sb.formattedWrite("Source: \"..\\%s\"; DestDir: \"%s\"; Flags: ignoreversion\n", relWin, dest);
                 }
             }
+        }
+
+        if (hasUpdates && !filesIncludeName(project.files, "update-config.kdl"))
+        {
+            sb.formattedWrite("; Declarative runtime update config\n");
+            sb.formattedWrite("Source: \"update-config.kdl\"; DestDir: \"{app}\"; Flags: ignoreversion\n");
         }
 
         if (shims.length > 0)

@@ -1,7 +1,7 @@
 module easyinstaller.plugins.portable_zip;
 
 import easyinstaller.plugin;
-import easyinstaller.project : CliShimSpec, InstallerProject, effectiveShims;
+import easyinstaller.project : CliShimSpec, InstallerProject, effectiveShims, filesIncludeName, toUpdateConfigKdl;
 import easyinstaller.shim_registry : emitRegisterOshShimPs1, findDispatcherStub;
 import std.algorithm : canFind, endsWith;
 import std.array : appender, replace;
@@ -97,6 +97,9 @@ final class PortableZipPlugin : InstallerPlugin
                     addFile(abs);
             }
         }
+
+        if (project.updates.configured && !filesIncludeName(project.files, "update-config.kdl"))
+            addBytes("update-config.kdl", cast(const(ubyte)[]) toUpdateConfigKdl(project));
 
         // SH-15: Bundle FreeCLI CLI shim assets + one-command register/unregister helpers.
         auto shims = effectiveShims(project);

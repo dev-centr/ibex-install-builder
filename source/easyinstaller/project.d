@@ -14,6 +14,25 @@ struct CliShimSpec
     string target;  /// Relative path inside install dir, e.g. "engine/rundock.exe" (defaults to `<command>.exe` or `project.exe`)
 }
 
+/// Declarative runtime update metadata declared in `installer.kdl` (`updates { ... }`).
+struct UpdateConfig
+{
+    string channel = "stable";
+    string repo;           /// GitHub `owner/repo` slug
+    string[] feeds;        /// Ordered primary feed URLs (`feed "..."`)
+    string[] mirrors;      /// Secondary/marketing mirror URLs (`mirror "..."`)
+    string wingetId;       /// `winget-id "..."`
+    string homebrewCask;   /// `homebrew-cask "..."`
+    string msStoreUrl;     /// `ms-store-url "..."`
+    string policy;         /// Optional default policy (`auto` | `notify_only` | `disabled`)
+
+    bool configured() const @safe pure nothrow
+    {
+        return repo.length > 0 || feeds.length > 0 || mirrors.length > 0
+            || wingetId.length > 0 || homebrewCask.length > 0 || msStoreUrl.length > 0;
+    }
+}
+
 /// Installer project model (serialized as installer.kdl).
 struct InstallerProject
 {
@@ -31,6 +50,7 @@ struct InstallerProject
     CliShimSpec[] shims; /// explicit CLI shims; if empty and addToPath && pathMode=="shim", derived from exe/name
     string appKind; /// "gui", "cli", or "" (not declared); decides `start-menu-shortcut auto`
     string startMenuShortcut = "auto"; /// "auto" (shortcut only when app-kind is gui), "true", or "false"
+    UpdateConfig updates; /// declarative update feeds and channel ownership (`updates { ... }`)
     string[string] extras; /// plugin-owned overlay (installer.kdl extras {})
     string rootDir; /// directory containing installer.kdl
 }
@@ -240,6 +260,29 @@ string toKdl(const ref InstallerProject p)
         }
         lines ~= `    }`;
     }
+    if (p.updates.configured)
+    {
+        lines ~= `    updates {`;
+        auto ch = p.updates.channel.length ? p.updates.channel : "stable";
+        lines ~= `        channel "` ~ escapeKdlStr(ch) ~ `"`;
+        if (p.updates.repo.length)
+            lines ~= `        repo "` ~ escapeKdlStr(p.updates.repo) ~ `"`;
+        foreach (f; p.updates.feeds)
+            if (f.length)
+                lines ~= `        feed "` ~ escapeKdlStr(f) ~ `"`;
+        foreach (m; p.updates.mirrors)
+            if (m.length)
+                lines ~= `        mirror "` ~ escapeKdlStr(m) ~ `"`;
+        if (p.updates.wingetId.length)
+            lines ~= `        winget-id "` ~ escapeKdlStr(p.updates.wingetId) ~ `"`;
+        if (p.updates.homebrewCask.length)
+            lines ~= `        homebrew-cask "` ~ escapeKdlStr(p.updates.homebrewCask) ~ `"`;
+        if (p.updates.msStoreUrl.length)
+            lines ~= `        ms-store-url "` ~ escapeKdlStr(p.updates.msStoreUrl) ~ `"`;
+        if (p.updates.policy.length)
+            lines ~= `        policy "` ~ escapeKdlStr(p.updates.policy) ~ `"`;
+        lines ~= `    }`;
+    }
     if (p.extras.length)
     {
         lines ~= `    extras {`;
@@ -315,10 +358,41 @@ InstallerProject parseKdl(string text, string rootDir)
             section = "shims";
             continue;
         }
+        if (isSectionHeader(line, "updates"))
+        {
+            section = "updates";
+            continue;
+        }
         if (line == "}" || line == "};")
         {
             if (section.length)
                 section = "";
+            continue;
+        }
+        if (section == "updates")
+        {
+            if (line.startsWith("channel "))
+                p.updates.channel = extractQuoted(line["channel ".length .. $]);
+            else if (line.startsWith("repo "))
+                p.updates.repo = extractQuoted(line["repo ".length .. $]);
+            else if (line.startsWith("feed "))
+            {
+                auto v = extractQuoted(line["feed ".length .. $]);
+                if (v.length) p.updates.feeds ~= v;
+            }
+            else if (line.startsWith("mirror "))
+            {
+                auto v = extractQuoted(line["mirror ".length .. $]);
+                if (v.length) p.updates.mirrors ~= v;
+            }
+            else if (line.startsWith("winget-id "))
+                p.updates.wingetId = extractQuoted(line["winget-id ".length .. $]);
+            else if (line.startsWith("homebrew-cask "))
+                p.updates.homebrewCask = extractQuoted(line["homebrew-cask ".length .. $]);
+            else if (line.startsWith("ms-store-url "))
+                p.updates.msStoreUrl = extractQuoted(line["ms-store-url ".length .. $]);
+            else if (line.startsWith("policy "))
+                p.updates.policy = extractQuoted(line["policy ".length .. $]);
             continue;
         }
         if (section == "extras")
@@ -462,6 +536,58 @@ void saveProject(const ref InstallerProject p)
     if (!exists(dir))
         mkdirRecurse(dir);
     write(projectFilePath(dir), toKdl(p));
+}
+
+/// Emit standalone runtime `update-config.kdl` loaded by `app-essentials` next to the installed executable.
+string toUpdateConfigKdl(const ref InstallerProject p, string versionOverride = "")
+{
+    auto ver = versionOverride.length ? versionOverride : p.version_;
+    auto ch = p.updates.channel.length ? p.updates.channel : "stable";
+    string[] lines;
+    lines ~= `update-config {`;
+    lines ~= `    app-id "` ~ escapeKdlStr(p.id) ~ `"`;
+    lines ~= `    app-name "` ~ escapeKdlStr(p.name) ~ `"`;
+    lines ~= `    version "` ~ escapeKdlStr(ver) ~ `"`;
+    lines ~= `    channel "` ~ escapeKdlStr(ch) ~ `"`;
+    if (p.updates.repo.length)
+        lines ~= `    repo "` ~ escapeKdlStr(p.updates.repo) ~ `"`;
+    foreach (f; p.updates.feeds)
+        if (f.length)
+            lines ~= `    feed "` ~ escapeKdlStr(f) ~ `"`;
+    foreach (m; p.updates.mirrors)
+        if (m.length)
+            lines ~= `    mirror "` ~ escapeKdlStr(m) ~ `"`;
+    if (p.updates.wingetId.length)
+        lines ~= `    winget-id "` ~ escapeKdlStr(p.updates.wingetId) ~ `"`;
+    if (p.updates.homebrewCask.length)
+        lines ~= `    homebrew-cask "` ~ escapeKdlStr(p.updates.homebrewCask) ~ `"`;
+    if (p.updates.msStoreUrl.length)
+        lines ~= `    ms-store-url "` ~ escapeKdlStr(p.updates.msStoreUrl) ~ `"`;
+    if (p.updates.policy.length)
+        lines ~= `    policy "` ~ escapeKdlStr(p.updates.policy) ~ `"`;
+    lines ~= `}`;
+    lines ~= ``;
+    return lines.join("\n");
+}
+
+/// Write runtime `update-config.kdl` to `outPath` (creating parent dirs). Returns `outPath`.
+string writeUpdateConfigFile(const ref InstallerProject p, string outPath, string versionOverride = "")
+{
+    auto parent = dirName(outPath);
+    if (parent.length && !exists(parent))
+        mkdirRecurse(parent);
+    write(outPath, toUpdateConfigKdl(p, versionOverride));
+    return outPath;
+}
+
+/// True if `files` already includes an entry ending with `targetName`.
+bool filesIncludeName(const(string)[] files, string targetName) pure @safe
+{
+    auto lower = targetName.toLower;
+    foreach (f; files)
+        if (baseName(f).toLower == lower)
+            return true;
+    return false;
 }
 
 string createNewProject(string dir, string plugin, string intent = "package", string runner = "github-actions")
@@ -610,4 +736,56 @@ unittest
     assert(tp.appKind == "gui");
     assert(tp.extras["compressor"] == "lzma");
     assert(tp.shims.length == 1 && tp.shims[0].target == "bin/tricky.exe");
+}
+
+unittest
+{
+    auto kdl = `installer {
+  name "DevCentr Vibrato"
+  version "0.3.2"
+  id "org.devcentr.Vibrato"
+  app-kind "gui"
+  exe "Vibrato.exe"
+  updates {
+    channel "stable"
+    repo "dev-centr/vibrato"
+    feed "https://github.com/dev-centr/vibrato/releases/latest/download/latest.json"
+    mirror "https://devcentr.org/updates/vibrato/latest.json"
+    winget-id "DevCentr.Vibrato"
+    homebrew-cask "vibrato"
+    ms-store-url "ms-windows-store://pdp/?ProductId=TEST"
+    policy "auto"
+  }
+  files {
+    file "Vibrato.exe"
+  }
+}`;
+    auto p = parseKdl(kdl, ".");
+    assert(p.updates.configured);
+    assert(p.updates.channel == "stable");
+    assert(p.updates.repo == "dev-centr/vibrato");
+    assert(p.updates.feeds == ["https://github.com/dev-centr/vibrato/releases/latest/download/latest.json"]);
+    assert(p.updates.mirrors == ["https://devcentr.org/updates/vibrato/latest.json"]);
+    assert(p.updates.wingetId == "DevCentr.Vibrato");
+    assert(p.updates.homebrewCask == "vibrato");
+    assert(p.updates.msStoreUrl == "ms-windows-store://pdp/?ProductId=TEST");
+    assert(p.updates.policy == "auto");
+
+    auto round = parseKdl(toKdl(p), ".");
+    assert(round.updates.configured);
+    assert(round.updates.repo == p.updates.repo);
+    assert(round.updates.feeds == p.updates.feeds);
+    assert(round.updates.mirrors == p.updates.mirrors);
+    assert(round.updates.wingetId == p.updates.wingetId);
+
+    auto uc = toUpdateConfigKdl(p, "0.3.3");
+    assert(uc.canFind("update-config {"));
+    assert(uc.canFind(`app-id "org.devcentr.Vibrato"`));
+    assert(uc.canFind(`version "0.3.3"`));
+    assert(uc.canFind(`repo "dev-centr/vibrato"`));
+    assert(uc.canFind(`feed "https://github.com/dev-centr/vibrato/releases/latest/download/latest.json"`));
+    assert(uc.canFind(`mirror "https://devcentr.org/updates/vibrato/latest.json"`));
+    assert(uc.canFind(`winget-id "DevCentr.Vibrato"`));
+    assert(filesIncludeName(["dist/payload/update-config.kdl"], "update-config.kdl"));
+    assert(!filesIncludeName(["dist/payload/Vibrato.exe"], "update-config.kdl"));
 }

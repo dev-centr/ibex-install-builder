@@ -1,7 +1,7 @@
 module easyinstaller.plugins.nsis;
 
 import easyinstaller.plugin;
-import easyinstaller.project : InstallerProject, effectiveShims, extra, startMenuShortcutWarnings, useLegacyRawPath, wantsStartMenuShortcut;
+import easyinstaller.project : InstallerProject, effectiveShims, extra, filesIncludeName, startMenuShortcutWarnings, useLegacyRawPath, wantsStartMenuShortcut, writeUpdateConfigFile;
 import easyinstaller.shim_registry : stageOshShimAssets;
 import std.algorithm : canFind;
 import std.array : appender;
@@ -108,6 +108,9 @@ final class NsisPlugin : InstallerPlugin
         auto legacyPath = useLegacyRawPath(project);
         auto scopeArg = isMachineScope ? "Machine" : "User";
         auto compressor = extra(project, "compressor", "lzma").toLower;
+        auto hasUpdates = project.updates.configured;
+        if (hasUpdates)
+            writeUpdateConfigFile(project, buildPath(outDir, "update-config.kdl"));
 
         if (shims.length > 0)
         {
@@ -198,6 +201,12 @@ final class NsisPlugin : InstallerPlugin
             }
             if (curOutPath != "$INSTDIR")
                 sb.formattedWrite("  SetOutPath \"$INSTDIR\"\n");
+        }
+
+        if (hasUpdates && !filesIncludeName(project.files, "update-config.kdl"))
+        {
+            sb.formattedWrite("  ; Declarative runtime update config\n");
+            sb.formattedWrite("  File \"update-config.kdl\"\n");
         }
 
         if (shims.length > 0)
@@ -448,6 +457,21 @@ unittest
     assert(lpText.canFind(`SendMessage 0xffff 0x001A 0 "STR:Environment" /TIMEOUT=5000`));
     // Both Install and Uninstall touch PATH in legacy-path mode
     assert(lpText.count(`SendMessage 0xffff 0x001A 0 "STR:Environment"`) == 2);
+
+    // Declarative updates { ... } emits update-config.kdl and bundles it in NSIS
+    InstallerProject up;
+    up.rootDir = tmp;
+    up.name = "UpdateApp";
+    up.id = "org.devcentr.updateapp";
+    up.version_ = "0.3.2";
+    up.exe = "updateapp.exe";
+    up.files = ["updateapp.exe"];
+    up.updates.repo = "dev-centr/updateapp";
+    up.updates.feeds = ["https://github.com/dev-centr/updateapp/releases/latest/download/latest.json"];
+    plug.emitSources(up, outDir);
+    assert(exists(buildPath(outDir, "update-config.kdl")));
+    auto upText = readText(buildPath(outDir, "UpdateApp.nsi"));
+    assert(upText.canFind(`File "update-config.kdl"`));
 }
 
 unittest

@@ -56,6 +56,8 @@ int main(string[] args)
             return cmdBuild(args[2 .. $]);
         case "emit":
             return cmdEmit(args[2 .. $]);
+        case "emit-update-config":
+            return cmdEmitUpdateConfig(args[2 .. $]);
         case "plugins":
             return cmdPlugins(args[2 .. $]);
         case "shell":
@@ -91,6 +93,7 @@ Usage:
   ibex emit-ci [dir] [--runner=<id>] [--plugin=<id>]
   ibex build <dir> [--plugin=<id>]
   ibex emit <dir> [--plugin=<id>]
+  ibex emit-update-config [dir] [--out=<path>] [--version=<ver>]
   ibex plugins list|info <id>|describe <id>
   ibex plugins install-tool <id> [--dry-run]
   ibex plugins open-gui <id> [dir]
@@ -353,6 +356,28 @@ int cmdEmit(string[] args)
     if (!exists(outDir))
         mkdirRecurse(outDir);
     writeln(plug.emitSources(project, outDir));
+    return 0;
+}
+
+int cmdEmitUpdateConfig(string[] args)
+{
+    string dir = ".";
+    string outPath;
+    string versionOverride;
+    foreach (a; args)
+    {
+        if (a.startsWith("--out="))
+            outPath = a["--out=".length .. $];
+        else if (a.startsWith("--version="))
+            versionOverride = a["--version=".length .. $];
+        else if (!a.startsWith("--"))
+            dir = a;
+    }
+    auto project = loadProject(absolutePath(dir));
+    if (!outPath.length)
+        outPath = buildPath(project.rootDir, "dist", "update-config.kdl");
+    auto written = writeUpdateConfigFile(project, absolutePath(outPath), versionOverride);
+    writeln("Wrote ", written);
     return 0;
 }
 
