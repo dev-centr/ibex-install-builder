@@ -164,6 +164,17 @@ final class NsisPlugin : InstallerPlugin
         sb.put(stopProcsBlock);
         sb.formattedWrite("  SetOverwrite on\n");
         sb.formattedWrite("  SetOutPath \"$INSTDIR\"\n");
+        const mainExeWin = project.exe.length ? escapeNsisLiteral(project.exe.replace("/", `\`)) : "";
+        if (mainExeWin.length)
+        {
+            sb.formattedWrite("  ; Safe rename-aside so silent upgrades never leave a locked executable behind\n");
+            sb.formattedWrite("  Delete \"$INSTDIR\\%s.old\"\n", mainExeWin);
+            sb.formattedWrite("  IfFileExists \"$INSTDIR\\%s\" 0 +4\n", mainExeWin);
+            sb.formattedWrite("    Delete \"$INSTDIR\\%s\"\n", mainExeWin);
+            sb.formattedWrite("    IfFileExists \"$INSTDIR\\%s\" 0 +2\n", mainExeWin);
+            sb.formattedWrite("      Rename \"$INSTDIR\\%s\" \"$INSTDIR\\%s.old\"\n", mainExeWin, mainExeWin);
+        }
+        sb.formattedWrite("  ClearErrors\n");
         if (project.files.canFind("*"))
         {
             sb.formattedWrite("  File /r /x dist /x .git /x installer.kdl /x ci-runner.sdl \"..\\*.*\"\n");
@@ -202,6 +213,18 @@ final class NsisPlugin : InstallerPlugin
             if (curOutPath != "$INSTDIR")
                 sb.formattedWrite("  SetOutPath \"$INSTDIR\"\n");
         }
+        sb.formattedWrite("  IfErrors 0 +4\n");
+        sb.formattedWrite("    Sleep 1000\n");
+        sb.formattedWrite("    ClearErrors\n");
+        if (mainExeWin.length)
+            sb.formattedWrite("    File \"..\\%s\"\n", mainExeWin);
+        else
+            sb.formattedWrite("    Nop\n");
+        sb.formattedWrite("  IfErrors 0 +3\n");
+        sb.formattedWrite("    SetErrorLevel 5\n");
+        sb.formattedWrite("    Abort \"Failed to write installed files (file locked)\"\n");
+        if (mainExeWin.length)
+            sb.formattedWrite("  Delete /REBOOTOK \"$INSTDIR\\%s.old\"\n", mainExeWin);
 
         if (hasUpdates && !filesIncludeName(project.files, "update-config.kdl"))
         {
@@ -437,6 +460,10 @@ unittest
 
     // Deduplicated SetOutPath for consecutive root files: only 1 SetOutPath "$INSTDIR"
     assert(nsiText.count(`SetOutPath "$INSTDIR"`) == 1);
+    assert(nsiText.canFind("IfErrors 0 +4"));
+    assert(nsiText.canFind("SetErrorLevel 5"));
+    assert(nsiText.canFind(`Rename "$INSTDIR\sample.exe" "$INSTDIR\sample.exe.old"`));
+    assert(nsiText.canFind(`Delete /REBOOTOK "$INSTDIR\sample.exe.old"`));
 
     // legacy-path with machine scope uses backtick quoting, LocalMachine, and uninstall removal
     InstallerProject lp;
