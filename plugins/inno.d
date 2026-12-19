@@ -146,6 +146,7 @@ final class InnoPlugin : InstallerPlugin
         sb.formattedWrite("Compression=%s\n", compression);
         sb.formattedWrite("SolidCompression=%s\n", solid);
         sb.formattedWrite("CloseApplications=yes\n");
+        sb.formattedWrite("SetupLogging=yes\n");
         if (shims.length > 0 || legacyPath)
             sb.formattedWrite("ChangesEnvironment=yes\n");
         sb.formattedWrite("\n[Files]\n");
@@ -339,6 +340,7 @@ unittest
     assert(!issText.canFind(`{autopf}\\`));
     assert(!issText.canFind(`..\\`));
     assert(issText.canFind("CloseApplications=yes"));
+    assert(issText.canFind("SetupLogging=yes"));
     assert(issText.canFind(`[Icons]`));
     assert(issText.canFind(`Name: "{autoprograms}\SampleTool"; Filename: "{app}\bin\sample.exe"`));
     assert(issText.canFind("register-osh-shim.ps1"));

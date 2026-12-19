@@ -131,6 +131,8 @@ final class NsisPlugin : InstallerPlugin
 
         auto sb = appender!string();
         sb.formattedWrite("Unicode true\n");
+        sb.formattedWrite("!include \"FileFunc.nsh\"\n");
+        sb.formattedWrite("!include \"LogicLib.nsh\"\n");
         if (compressor == "none")
             sb.formattedWrite("SetCompress off\n");
         else if (compressor.length)
@@ -150,6 +152,100 @@ final class NsisPlugin : InstallerPlugin
         sb.formattedWrite("UninstPage uninstConfirm\n");
         sb.formattedWrite("UninstPage instfiles\n\n");
 
+        sb.put("Var IbexLogPath\n");
+        sb.put("Var IbexVerbose\n");
+        sb.put("Var IbexStdOut\n");
+        sb.put("Var IbexStdErr\n\n");
+        sb.put("!macro DEFINE_IBEX_LOG PREFIX DEFAULT_DIR DEFAULT_FILE\n");
+        sb.put("Function ${PREFIX}IbexLogInit\n");
+        sb.put("  Push $R0\n  Push $R1\n  Push $R2\n");
+        sb.put("  StrCpy $IbexVerbose \"0\"\n");
+        sb.put("  StrCpy $IbexLogPath \"${DEFAULT_DIR}\\${DEFAULT_FILE}\"\n");
+        sb.put("  ${GetParameters} $R0\n");
+        sb.put("  ClearErrors\n");
+        sb.put("  ${GetOptions} $R0 \"/LOG=\" $R1\n");
+        sb.put("  ${IfNot} ${Errors}\n");
+        sb.put("    ${If} $R1 != \"\"\n");
+        sb.put("      StrCpy $IbexLogPath $R1\n");
+        sb.put("    ${EndIf}\n");
+        sb.put("  ${EndIf}\n");
+        sb.put("  ClearErrors\n");
+        sb.put("  ${GetOptions} $R0 \"/HEADLESS\" $R1\n");
+        sb.put("  ${IfNot} ${Errors}\n");
+        sb.put("    StrCpy $IbexVerbose \"1\"\n");
+        sb.put("  ${EndIf}\n");
+        sb.put("  ClearErrors\n");
+        sb.put("  ${GetOptions} $R0 \"/VERBOSE\" $R1\n");
+        sb.put("  ${IfNot} ${Errors}\n");
+        sb.put("    StrCpy $IbexVerbose \"1\"\n");
+        sb.put("  ${EndIf}\n");
+        sb.put("  ClearErrors\n");
+        sb.put("  ${GetParent} $IbexLogPath $R2\n");
+        sb.put("  ${If} $R2 != \"\"\n");
+        sb.put("    CreateDirectory $R2\n");
+        sb.put("  ${EndIf}\n");
+        sb.put("  System::Call 'kernel32::GetStdHandle(i -11) p .r1'\n");
+        sb.put("  StrCpy $IbexStdOut $1\n");
+        sb.put("  System::Call 'kernel32::GetStdHandle(i -12) p .r1'\n");
+        sb.put("  StrCpy $IbexStdErr $1\n");
+        sb.put("  ${If} $IbexStdOut == 0\n");
+        sb.put("  ${OrIf} $IbexStdOut == -1\n");
+        sb.put("    ${If} $IbexStdErr == 0\n");
+        sb.put("    ${OrIf} $IbexStdErr == -1\n");
+        sb.put("      ${If} ${Silent}\n");
+        sb.put("      ${OrIf} $IbexVerbose == \"1\"\n");
+        sb.put("        System::Call 'kernel32::AttachConsole(i -1) i .r2'\n");
+        sb.put("        ${If} $2 != 0\n");
+        sb.put("          System::Call 'kernel32::GetStdHandle(i -11) p .r1'\n");
+        sb.put("          StrCpy $IbexStdOut $1\n");
+        sb.put("          System::Call 'kernel32::GetStdHandle(i -12) p .r1'\n");
+        sb.put("          StrCpy $IbexStdErr $1\n");
+        sb.put("        ${EndIf}\n");
+        sb.put("      ${EndIf}\n");
+        sb.put("    ${EndIf}\n");
+        sb.put("  ${EndIf}\n");
+        sb.put("  Pop $R2\n  Pop $R1\n  Pop $R0\n");
+        sb.put("FunctionEnd\n\n");
+        sb.put("Function ${PREFIX}IbexLogWrite\n");
+        sb.put("  ; Stack: msg, level (INF|ERR|FATAL)\n");
+        sb.put("  Exch $R4\n  Exch\n  Exch $R5\n");
+        sb.put("  Push $0\n  Push $1\n  Push $2\n  Push $3\n  Push $R6\n");
+        sb.put("  StrCpy $0 \"[ibex][$R4] $R5\"\n");
+        sb.put("  ${If} $IbexLogPath != \"\"\n");
+        sb.put("    ClearErrors\n");
+        sb.put("    FileOpen $R6 $IbexLogPath a\n");
+        sb.put("    ${IfNot} ${Errors}\n");
+        sb.put("      FileSeek $R6 0 END\n");
+        sb.put("      FileWrite $R6 \"$0$\\r$\\n\"\n");
+        sb.put("      FileClose $R6\n");
+        sb.put("    ${EndIf}\n");
+        sb.put("  ${EndIf}\n");
+        sb.put("  StrCpy $1 \"0\"\n");
+        sb.put("  ${If} $R4 == \"ERR\"\n");
+        sb.put("  ${OrIf} $R4 == \"FATAL\"\n");
+        sb.put("    StrCpy $1 $IbexStdErr\n");
+        sb.put("  ${ElseIf} $IbexVerbose == \"1\"\n");
+        sb.put("    StrCpy $1 $IbexStdOut\n");
+        sb.put("  ${EndIf}\n");
+        sb.put("  ${If} $1 != \"\"\n");
+        sb.put("  ${AndIf} $1 != 0\n");
+        sb.put("  ${AndIf} $1 != -1\n");
+        sb.put("    StrCpy $0 \"$0$\\r$\\n\"\n");
+        sb.put("    StrLen $2 $0\n");
+        sb.put("    System::Call 'kernel32::WriteFile(p r1, m r0, i r2, *i .r3, p 0)'\n");
+        sb.put("  ${EndIf}\n");
+        sb.put("  Pop $R6\n  Pop $3\n  Pop $2\n  Pop $1\n  Pop $0\n  Pop $R5\n  Pop $R4\n");
+        sb.put("FunctionEnd\n");
+        sb.put("!macroend\n");
+        sb.put("!insertmacro DEFINE_IBEX_LOG \"\" \"$LOCALAPPDATA\\ibex\\logs\" \"${PRODUCT_ID}-install.log\"\n");
+        sb.put("!insertmacro DEFINE_IBEX_LOG \"un.\" \"$LOCALAPPDATA\\ibex\\logs\" \"${PRODUCT_ID}-uninstall.log\"\n");
+        sb.put("!macro IBEX_LOG LEVEL MSG\n");
+        sb.put("  Push `${MSG}`\n  Push `${LEVEL}`\n  Call IbexLogWrite\n");
+        sb.put("!macroend\n");
+        sb.put("!macro IBEX_UNLOG LEVEL MSG\n");
+        sb.put("  Push `${MSG}`\n  Push `${LEVEL}`\n  Call un.IbexLogWrite\n");
+        sb.put("!macroend\n\n");
+
         enum string stopProcsBlock =
             "  ; Resolve native 64-bit PowerShell when running under 32-bit WOW64 so Get-Process reads 64-bit process paths\n"
             ~ "  StrCpy $R9 \"$SYSDIR\\WindowsPowerShell\\v1.0\\powershell.exe\"\n"
@@ -157,11 +253,20 @@ final class NsisPlugin : InstallerPlugin
             ~ "  StrCpy $R9 \"$WINDIR\\Sysnative\\WindowsPowerShell\\v1.0\\powershell.exe\"\n"
             ~ "  ; Stop any running processes launched from $INSTDIR so upgrade/uninstall files are not locked\n"
             ~ "  System::Call 'Kernel32::SetEnvironmentVariable(t \"IBEX_INSTDIR\", t \"$INSTDIR\")'\n"
-            ~ "  nsExec::Exec /TIMEOUT=25000 `\"$R9\" -NoProfile -InputFormat None -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -Command \"$$d=$$env:IBEX_INSTDIR; if ($$d -and (Test-Path -LiteralPath $$d)) { $$p=[IO.Path]::GetFullPath($$d).TrimEnd([char]92)+[char]92; $$procs=@(Get-Process | Where-Object { $$_.Id -ne $$PID -and $$_.Path -and [IO.Path]::GetFullPath($$_.Path).StartsWith($$p,[StringComparison]::OrdinalIgnoreCase) }); if ($$procs.Count -gt 0) { $$procs | Stop-Process -Force -ErrorAction SilentlyContinue; $$procs | Wait-Process -Timeout 2 -ErrorAction SilentlyContinue } }\"`\n"
-            ~ "  Pop $0\n";
+            ~ "  nsExec::ExecToStack /TIMEOUT=25000 `\"$R9\" -NoProfile -InputFormat None -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -Command \"$$d=$$env:IBEX_INSTDIR; if ($$d -and (Test-Path -LiteralPath $$d)) { $$p=[IO.Path]::GetFullPath($$d).TrimEnd([char]92)+[char]92; $$procs=@(Get-Process | Where-Object { $$_.Id -ne $$PID -and $$_.Path -and [IO.Path]::GetFullPath($$_.Path).StartsWith($$p,[StringComparison]::OrdinalIgnoreCase) }); if ($$procs.Count -gt 0) { $$procs | Stop-Process -Force -ErrorAction SilentlyContinue; $$procs | Wait-Process -Timeout 2 -ErrorAction SilentlyContinue } }\"`\n"
+            ~ "  Pop $0\n"
+            ~ "  Pop $1\n";
 
         sb.formattedWrite("Section \"Install\"\n");
+        sb.put("  Call IbexLogInit\n");
+        sb.put("  !insertmacro IBEX_LOG \"INF\" \"Start install ${PRODUCT_NAME} ${PRODUCT_VERSION} instdir=$INSTDIR\"\n");
         sb.put(stopProcsBlock);
+        sb.put("  !insertmacro IBEX_LOG \"INF\" \"stop-procs exit=$0\"\n");
+        sb.put("  ${If} $0 != 0\n");
+        sb.put("    !insertmacro IBEX_LOG \"ERR\" \"stop-procs failed (exit=$0): $1\"\n");
+        sb.put("  ${ElseIf} $1 != \"\"\n");
+        sb.put("    !insertmacro IBEX_LOG \"INF\" \"stop-procs output: $1\"\n");
+        sb.put("  ${EndIf}\n");
         sb.formattedWrite("  SetOverwrite on\n");
         sb.formattedWrite("  SetOutPath \"$INSTDIR\"\n");
         const mainExeWin = project.exe.length ? escapeNsisLiteral(project.exe.replace("/", `\`)) : "";
@@ -213,18 +318,23 @@ final class NsisPlugin : InstallerPlugin
             if (curOutPath != "$INSTDIR")
                 sb.formattedWrite("  SetOutPath \"$INSTDIR\"\n");
         }
-        sb.formattedWrite("  IfErrors 0 +4\n");
+        sb.formattedWrite("  ${If} ${Errors}\n");
+        sb.put("    !insertmacro IBEX_LOG \"ERR\" \"File write failed; retrying after 1s\"\n");
         sb.formattedWrite("    Sleep 1000\n");
         sb.formattedWrite("    ClearErrors\n");
         if (mainExeWin.length)
             sb.formattedWrite("    File \"..\\%s\"\n", mainExeWin);
         else
             sb.formattedWrite("    Nop\n");
-        sb.formattedWrite("  IfErrors 0 +3\n");
+        sb.formattedWrite("  ${EndIf}\n");
+        sb.formattedWrite("  ${If} ${Errors}\n");
+        sb.put("    !insertmacro IBEX_LOG \"FATAL\" \"Failed to write installed files (file locked); exit=5\"\n");
         sb.formattedWrite("    SetErrorLevel 5\n");
         sb.formattedWrite("    Abort \"Failed to write installed files (file locked)\"\n");
+        sb.formattedWrite("  ${EndIf}\n");
         if (mainExeWin.length)
             sb.formattedWrite("  Delete /REBOOTOK \"$INSTDIR\\%s.old\"\n", mainExeWin);
+        sb.put("  !insertmacro IBEX_LOG \"INF\" \"Files extracted successfully\"\n");
 
         if (hasUpdates && !filesIncludeName(project.files, "update-config.kdl"))
         {
@@ -301,10 +411,14 @@ final class NsisPlugin : InstallerPlugin
         sb.formattedWrite("  WriteRegDWORD %s \"${UNINSTALL_KEY}\" \"NoModify\" 1\n", regRoot);
         sb.formattedWrite("  WriteRegDWORD %s \"${UNINSTALL_KEY}\" \"NoRepair\" 1\n", regRoot);
         sb.formattedWrite("  WriteUninstaller \"$INSTDIR\\uninstall.exe\"\n");
+        sb.put("  !insertmacro IBEX_LOG \"INF\" \"Install complete (exit=0)\"\n");
         sb.formattedWrite("SectionEnd\n\n");
 
         sb.formattedWrite("Section \"Uninstall\"\n");
+        sb.put("  Call un.IbexLogInit\n");
+        sb.put("  !insertmacro IBEX_UNLOG \"INF\" \"Start uninstall ${PRODUCT_NAME} ${PRODUCT_VERSION} instdir=$INSTDIR\"\n");
         sb.put(stopProcsBlock);
+        sb.put("  !insertmacro IBEX_UNLOG \"INF\" \"stop-procs exit=$0\"\n");
         foreach (s; shims)
         {
             sb.formattedWrite(
@@ -334,6 +448,7 @@ final class NsisPlugin : InstallerPlugin
         }
         sb.formattedWrite("  DeleteRegKey %s \"${UNINSTALL_KEY}\"\n", regRoot);
         sb.formattedWrite("  RMDir /r \"$INSTDIR\"\n");
+        sb.put("  !insertmacro IBEX_UNLOG \"INF\" \"Uninstall complete (exit=0)\"\n");
         sb.formattedWrite("SectionEnd\n");
 
         write(nsi, sb.data);
@@ -425,10 +540,16 @@ unittest
     assert(!nsiText.canFind(`..\\`));
     assert(nsiText.canFind(`$LOCALAPPDATA\${PRODUCT_NAME}`));
     assert(nsiText.canFind("register-osh-shim.ps1"));
-    assert(nsiText.canFind("nsExec::Exec /TIMEOUT="));
+    assert(nsiText.canFind("nsExec::ExecToStack /TIMEOUT="));
     assert(nsiText.canFind("$$d=$$env:IBEX_INSTDIR"));
     assert(nsiText.canFind("Pop $0"));
     assert(!nsiText.canFind("ExecWait"));
+    assert(nsiText.canFind("FileFunc.nsh"));
+    assert(nsiText.canFind("/LOG="));
+    assert(nsiText.canFind("AttachConsole"));
+    assert(nsiText.canFind("GetStdHandle"));
+    assert(nsiText.canFind("WriteFile"));
+    assert(nsiText.canFind("FileOpen"));
     assert(nsiText.canFind("-NonInteractive -WindowStyle Hidden"));
     assert(nsiText.canFind(`Section "Uninstall"`));
     assert(!nsiText.canFind("EnVar::AddValue"));
@@ -460,7 +581,7 @@ unittest
 
     // Deduplicated SetOutPath for consecutive root files: only 1 SetOutPath "$INSTDIR"
     assert(nsiText.count(`SetOutPath "$INSTDIR"`) == 1);
-    assert(nsiText.canFind("IfErrors 0 +4"));
+    assert(nsiText.canFind("File write failed; retrying after 1s"));
     assert(nsiText.canFind("SetErrorLevel 5"));
     assert(nsiText.canFind(`Rename "$INSTDIR\sample.exe" "$INSTDIR\sample.exe.old"`));
     assert(nsiText.canFind(`Delete /REBOOTOK "$INSTDIR\sample.exe.old"`));
