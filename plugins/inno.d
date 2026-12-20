@@ -197,7 +197,7 @@ final class InnoPlugin : InstallerPlugin
                 sb.formattedWrite("Name: \"{autoprograms}\\%s\"; Filename: \"{app}\\%s\"\n", smName, exeWin);
         }
 
-        if (shims.length > 0)
+        if (shims.length > 0 || project.postInstall.length > 0)
         {
             sb.formattedWrite("\n[Run]\n");
             foreach (s; shims)
@@ -208,8 +208,39 @@ final class InnoPlugin : InstallerPlugin
                     s.command, targetWin, project.id, project.version_, scopeArg
                 );
             }
+            foreach (h; project.postInstall)
+            {
+                auto exeWin = h.exe.replace("/", `\`);
+                auto argsExp = expandHookArgsInno(h.args);
+                string flags;
+                if (h.noWait && h.skipIfSilent)
+                    flags = "nowait postinstall skipifsilent";
+                else if (h.noWait)
+                    flags = "nowait postinstall";
+                else if (h.skipIfSilent)
+                    flags = "runhidden waituntilterminated skipifsilent";
+                else
+                    flags = "runhidden waituntilterminated";
+                if (argsExp.length)
+                    sb.formattedWrite("Filename: \"{app}\\%s\"; Parameters: \"%s\"; Flags: %s\n", exeWin, argsExp, flags);
+                else
+                    sb.formattedWrite("Filename: \"{app}\\%s\"; Flags: %s\n", exeWin, flags);
+            }
+        }
 
+        if (shims.length > 0 || project.preUninstall.length > 0)
+        {
             sb.formattedWrite("\n[UninstallRun]\n");
+            foreach (h; project.preUninstall)
+            {
+                auto exeWin = h.exe.replace("/", `\`);
+                auto argsExp = expandHookArgsInno(h.args);
+                auto roId = "PreUninstall_" ~ sanitizeRunOnceId(h.exe ~ "_" ~ h.args);
+                if (argsExp.length)
+                    sb.formattedWrite("Filename: \"{app}\\%s\"; Parameters: \"%s\"; Flags: runhidden waituntilterminated; RunOnceId: \"%s\"\n", exeWin, argsExp, roId);
+                else
+                    sb.formattedWrite("Filename: \"{app}\\%s\"; Flags: runhidden waituntilterminated; RunOnceId: \"%s\"\n", exeWin, roId);
+            }
             foreach (s; shims)
             {
                 sb.formattedWrite(
@@ -218,7 +249,7 @@ final class InnoPlugin : InstallerPlugin
                 );
             }
         }
-        else if (legacyPath)
+        if (shims.length == 0 && legacyPath)
         {
             auto innoHive = isAdmin ? "HKEY_LOCAL_MACHINE" : "HKEY_CURRENT_USER";
             auto innoSubKey = isAdmin ? `SYSTEM\CurrentControlSet\Control\Session Manager\Environment` : "Environment";
@@ -280,6 +311,13 @@ final class InnoPlugin : InstallerPlugin
             throw new Exception(msg ~ "\nISCC failed (exit " ~ toStr(r.status) ~ "):\n" ~ r.output);
         return msg ~ "\n" ~ r.output;
     }
+}
+
+private string expandHookArgsInno(string args) pure @safe
+{
+    if (!args.length)
+        return "";
+    return args.replace("{instdir}", "{app}").replace(`"`, `""`);
 }
 
 private string formatInnoAppId(string id) pure @safe
@@ -369,4 +407,30 @@ unittest
     assert(lpText.canFind("HKEY_LOCAL_MACHINE"));
     assert(lpText.canFind("CurStepChanged"));
     assert(lpText.canFind("CurUninstallStepChanged"));
+
+    // Declarative post-install and pre-uninstall hooks
+    import easyinstaller.project : HookCommand;
+    import std.string : indexOf;
+    InstallerProject hp;
+    hp.rootDir = tmp;
+    hp.name = "HookInno";
+    hp.id = "org.devcentr.hookinno";
+    hp.version_ = "0.4.0";
+    hp.exe = "hook.exe";
+    hp.addToPath = true;
+    hp.files = ["hook.exe"];
+    hp.postInstall = [
+        HookCommand("hook.exe", `sync --stub="{instdir}\osh-shim.exe"`, false, false),
+        HookCommand("hook-gui.exe", "", true, true),
+    ];
+    hp.preUninstall = [
+        HookCommand("hook.exe", "cleanup", false, false),
+    ];
+    plug.emitSources(hp, outDir);
+    auto hpText = readText(buildPath(outDir, "HookInno.iss"));
+    assert(hpText.canFind(`Parameters: "sync --stub=""{app}\osh-shim.exe"""`));
+    assert(hpText.canFind(`Filename: "{app}\hook-gui.exe"; Flags: nowait postinstall skipifsilent`));
+    assert(hpText.canFind(`PreUninstall_hook.exe_cleanup`));
+    // preUninstall hook must appear before shim Unregister in [UninstallRun]
+    assert(hpText.indexOf("PreUninstall_hook.exe_cleanup") < hpText.indexOf("UnregisterOshShim_hook"));
 }

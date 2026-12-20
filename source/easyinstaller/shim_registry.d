@@ -294,7 +294,7 @@ string registerShim(
     if (exists(manifestPath))
     {
         auto existing = parseShimKdlFile(manifestPath, shimDir);
-        bool sameOwner = (existing.owner == owner && (existing.pkg == pkg || pkg.length == 0 || sameTargetPath(existing.target, absTarget)));
+        bool sameOwner = sameTargetPath(existing.target, absTarget) || (existing.owner == owner && (existing.pkg == pkg || pkg.length == 0));
         if (!sameOwner && !force)
         {
             throw new Exception(format(
@@ -908,7 +908,7 @@ if ([string]::IsNullOrWhiteSpace($PackageVersion)) {
 if (Test-Path $manifestPath) {
   $existing = Read-ShimManifest $manifestPath
   $sameTarget = Test-SameTargetPath $existing.target $absTarget
-  $sameOwner = ($existing.owner -eq $Owner) -and (($existing.package -eq $Package) -or [string]::IsNullOrWhiteSpace($Package) -or $sameTarget)
+  $sameOwner = $sameTarget -or (($existing.owner -eq $Owner) -and (($existing.package -eq $Package) -or [string]::IsNullOrWhiteSpace($Package)))
   if (-not $sameOwner -and -not $Force) {
     Write-Error "Shim conflict (SH-11): '$Command' is already owned by owner='$($existing.owner)' package='$($existing.package)' (target: $($existing.target)). Re-run with -Force to override."
     exit 2
@@ -1137,6 +1137,7 @@ unittest
     assert(pwshT.canFind("RepairPath"));
     assert(pwshT.canFind(`%USERPROFILE%\.local\bin\auto`));
     assert(pwshT.canFind("Test-SameTargetPath"));
+    assert(pwshT.canFind("$sameOwner = $sameTarget -or"));
     assert(pwshT.canFind("[string]$Command = 'o''tool'"));
     assert(pwshT.canFind("[string]$Package = 'DevCentr.O''Demo'"));
     assert(pwshT.canFind("Get-FileHash -Algorithm SHA256 -Path $Dest"));

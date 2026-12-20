@@ -411,6 +411,38 @@ final class NsisPlugin : InstallerPlugin
         sb.formattedWrite("  WriteRegDWORD %s \"${UNINSTALL_KEY}\" \"NoModify\" 1\n", regRoot);
         sb.formattedWrite("  WriteRegDWORD %s \"${UNINSTALL_KEY}\" \"NoRepair\" 1\n", regRoot);
         sb.formattedWrite("  WriteUninstaller \"$INSTDIR\\uninstall.exe\"\n");
+        if (project.postInstall.length > 0)
+        {
+            sb.put("\n  ; Declarative post-install hooks\n");
+            foreach (h; project.postInstall)
+            {
+                auto exeWin = escapeNsisLiteral(h.exe.replace("/", `\`));
+                auto argsExp = expandHookArgsNsis(h.args);
+                auto cmdLine = argsExp.length
+                    ? (`"$INSTDIR\` ~ exeWin ~ `" ` ~ argsExp)
+                    : (`"$INSTDIR\` ~ exeWin ~ `"`);
+                if (h.skipIfSilent)
+                    sb.put("  ${IfNot} ${Silent}\n");
+                if (h.noWait)
+                {
+                    sb.formattedWrite("    Exec `%s`\n", cmdLine);
+                    sb.formattedWrite("    !insertmacro IBEX_LOG \"INF\" \"post-install launch %s\"\n", exeWin);
+                }
+                else
+                {
+                    sb.formattedWrite("    nsExec::ExecToStack /TIMEOUT=30000 `%s`\n", cmdLine);
+                    sb.put("    Pop $0\n");
+                    sb.put("    Pop $1\n");
+                    sb.put("    ${If} $0 != 0\n");
+                    sb.formattedWrite("      !insertmacro IBEX_LOG \"ERR\" \"post-install %s exit=$0: $1\"\n", exeWin);
+                    sb.put("    ${Else}\n");
+                    sb.formattedWrite("      !insertmacro IBEX_LOG \"INF\" \"post-install %s exit=0\"\n", exeWin);
+                    sb.put("    ${EndIf}\n");
+                }
+                if (h.skipIfSilent)
+                    sb.put("  ${EndIf}\n");
+            }
+        }
         sb.put("  !insertmacro IBEX_LOG \"INF\" \"Install complete (exit=0)\"\n");
         sb.formattedWrite("SectionEnd\n\n");
 
@@ -419,6 +451,28 @@ final class NsisPlugin : InstallerPlugin
         sb.put("  !insertmacro IBEX_UNLOG \"INF\" \"Start uninstall ${PRODUCT_NAME} ${PRODUCT_VERSION} instdir=$INSTDIR\"\n");
         sb.put(stopProcsBlock);
         sb.put("  !insertmacro IBEX_UNLOG \"INF\" \"stop-procs exit=$0\"\n");
+        if (project.preUninstall.length > 0)
+        {
+            sb.put("\n  ; Declarative pre-uninstall hooks\n");
+            foreach (h; project.preUninstall)
+            {
+                auto exeWin = escapeNsisLiteral(h.exe.replace("/", `\`));
+                auto argsExp = expandHookArgsNsis(h.args);
+                auto cmdLine = argsExp.length
+                    ? (`"$INSTDIR\` ~ exeWin ~ `" ` ~ argsExp)
+                    : (`"$INSTDIR\` ~ exeWin ~ `"`);
+                sb.formattedWrite("  ${If} ${FileExists} \"$INSTDIR\\%s\"\n", exeWin);
+                sb.formattedWrite("    nsExec::ExecToStack /TIMEOUT=30000 `%s`\n", cmdLine);
+                sb.put("    Pop $0\n");
+                sb.put("    Pop $1\n");
+                sb.put("    ${If} $0 != 0\n");
+                sb.formattedWrite("      !insertmacro IBEX_UNLOG \"ERR\" \"pre-uninstall %s exit=$0: $1\"\n", exeWin);
+                sb.put("    ${Else}\n");
+                sb.formattedWrite("      !insertmacro IBEX_UNLOG \"INF\" \"pre-uninstall %s exit=0\"\n", exeWin);
+                sb.put("    ${EndIf}\n");
+                sb.put("  ${EndIf}\n");
+            }
+        }
         foreach (s; shims)
         {
             sb.formattedWrite(
@@ -485,6 +539,18 @@ private string escapeNsisLiteral(string s) pure @safe
 private string escapeNsisQuotesOnly(string s) pure @safe
 {
     return s.replace(`"`, `$\"`);
+}
+
+private string expandHookArgsNsis(string args) pure @safe
+{
+    if (!args.length)
+        return "";
+    return args.replace("$", "$$")
+               .replace("{instdir}", "$INSTDIR")
+               .replace(`"`, `$\"`)
+               .replace("\r", `$\r`)
+               .replace("\n", `$\n`)
+               .replace("\t", `$\t`);
 }
 
 
@@ -620,6 +686,38 @@ unittest
     assert(exists(buildPath(outDir, "update-config.kdl")));
     auto upText = readText(buildPath(outDir, "UpdateApp.nsi"));
     assert(upText.canFind(`File "update-config.kdl"`));
+
+    // Declarative post-install and pre-uninstall hooks
+    import easyinstaller.project : HookCommand;
+    InstallerProject hp;
+    hp.rootDir = tmp;
+    hp.name = "HookApp";
+    hp.id = "org.devcentr.hookapp";
+    hp.version_ = "0.4.0";
+    hp.exe = "hookapp.exe";
+    hp.files = ["hookapp.exe"];
+    hp.postInstall = [
+        HookCommand("hookapp.exe", `sync --stub="{instdir}\osh-shim.exe"`, false, false),
+        HookCommand("hookapp-gui.exe", "", true, true),
+    ];
+    hp.preUninstall = [
+        HookCommand("hookapp.exe", "uninstall-hook", false, false),
+    ];
+    plug.emitSources(hp, outDir);
+    auto hpText = readText(buildPath(outDir, "HookApp.nsi"));
+    assert(hpText.canFind("nsExec::ExecToStack /TIMEOUT=30000 `\"$INSTDIR\\hookapp.exe\" sync --stub=$\\\"$INSTDIR\\osh-shim.exe$\\\"`")
+        || hpText.canFind("nsExec::ExecToStack /TIMEOUT=30000 `\"$INSTDIR\\hookapp.exe\" sync --stub=$\\\"$INSTDIR\\osh-shim.exe$\\\"`")
+        || hpText.canFind("sync --stub=$\\\"$INSTDIR\\osh-shim.exe$\\\""));
+    assert(hpText.canFind("post-install launch hookapp-gui.exe"));
+    assert(hpText.canFind("${IfNot} ${Silent}"));
+    assert(hpText.canFind("Exec `\"$INSTDIR\\hookapp-gui.exe\"`"));
+    assert(hpText.canFind("${If} ${FileExists} \"$INSTDIR\\hookapp.exe\""));
+    assert(hpText.canFind("pre-uninstall hookapp.exe"));
+    foreach (ln; hpText.lineSplitter)
+    {
+        if (ln.canFind("nsExec::Exec"))
+            assert(ln.length < 900);
+    }
 }
 
 unittest

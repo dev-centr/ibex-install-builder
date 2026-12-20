@@ -33,6 +33,15 @@ struct UpdateConfig
     }
 }
 
+/// Declarative command hook run after install or before uninstall (`post-install { run ... }` / `pre-uninstall { run ... }`).
+struct HookCommand
+{
+    string exe;          /// Relative path inside install dir, e.g. "pathman.exe"
+    string args;         /// Command arguments; `{instdir}` expands to the install directory
+    bool skipIfSilent;   /// Skip when installer runs silently (`/S` / `/SILENT`)
+    bool noWait;         /// Launch asynchronously without waiting for exit
+}
+
 /// Installer project model (serialized as installer.kdl).
 struct InstallerProject
 {
@@ -48,6 +57,8 @@ struct InstallerProject
     string pathMode = "shim"; /// "shim" (SH-15 default), "legacy-path", or "none"
     string shimScope = "user"; /// "user" (%USERPROFILE%\.local\bin) or "machine" (%ProgramData%\osh\bin)
     CliShimSpec[] shims; /// explicit CLI shims; if empty and addToPath && pathMode=="shim", derived from exe/name
+    HookCommand[] postInstall; /// declarative commands run after files and shims are installed
+    HookCommand[] preUninstall; /// declarative commands run before shims and files are removed
     string appKind; /// "gui", "cli", or "" (not declared); decides `start-menu-shortcut auto`
     string startMenuShortcut = "auto"; /// "auto" (shortcut only when app-kind is gui), "true", or "false"
     UpdateConfig updates; /// declarative update feeds and channel ownership (`updates { ... }`)
@@ -260,6 +271,26 @@ string toKdl(const ref InstallerProject p)
         }
         lines ~= `    }`;
     }
+    void appendHooks(string sectionName, const(HookCommand)[] hooks)
+    {
+        if (!hooks.length)
+            return;
+        lines ~= `    ` ~ sectionName ~ ` {`;
+        foreach (h; hooks)
+        {
+            string ln = `        run "` ~ escapeKdlStr(h.exe) ~ `"`;
+            if (h.args.length)
+                ln ~= ` args="` ~ escapeKdlStr(h.args) ~ `"`;
+            if (h.skipIfSilent)
+                ln ~= ` skip-if-silent=true`;
+            if (h.noWait)
+                ln ~= ` no-wait=true`;
+            lines ~= ln;
+        }
+        lines ~= `    }`;
+    }
+    appendHooks("post-install", p.postInstall);
+    appendHooks("pre-uninstall", p.preUninstall);
     if (p.updates.configured)
     {
         lines ~= `    updates {`;
@@ -358,6 +389,16 @@ InstallerProject parseKdl(string text, string rootDir)
             section = "shims";
             continue;
         }
+        if (isSectionHeader(line, "post-install"))
+        {
+            section = "post-install";
+            continue;
+        }
+        if (isSectionHeader(line, "pre-uninstall"))
+        {
+            section = "pre-uninstall";
+            continue;
+        }
         if (isSectionHeader(line, "updates"))
         {
             section = "updates";
@@ -428,6 +469,27 @@ InstallerProject parseKdl(string text, string rootDir)
             auto target = extractNamedAttr(line, "target");
             if (cmd.length)
                 p.shims ~= CliShimSpec(cmd, target);
+            continue;
+        }
+        if (section == "post-install" || section == "pre-uninstall")
+        {
+            if (line.startsWith("run "))
+            {
+                HookCommand h;
+                h.exe = extractQuoted(line["run ".length .. $]);
+                h.args = extractNamedAttr(line, "args");
+                auto sis = extractNamedAttr(line, "skip-if-silent").toLower;
+                h.skipIfSilent = (sis == "true" || sis == "1" || sis == "yes");
+                auto nw = extractNamedAttr(line, "no-wait").toLower;
+                h.noWait = (nw == "true" || nw == "1" || nw == "yes");
+                if (h.exe.length)
+                {
+                    if (section == "post-install")
+                        p.postInstall ~= h;
+                    else
+                        p.preUninstall ~= h;
+                }
+            }
             continue;
         }
         if (line.startsWith("name "))
@@ -509,7 +571,16 @@ private string extractNamedAttr(string line, string attrName) pure @safe
             return "";
         auto idx = pos + cast(size_t) rel;
         if (idx == 0 || line[idx - 1] == ' ' || line[idx - 1] == '\t')
-            return extractQuoted(line[idx + needle.length .. $]);
+        {
+            auto valSeg = line[idx + needle.length .. $].strip;
+            if (valSeg.length && valSeg[0] == '"')
+                return extractQuoted(valSeg);
+            // Bare attribute token (e.g. skip-if-silent=true no-wait=true): stop at whitespace.
+            size_t end = 0;
+            while (end < valSeg.length && valSeg[end] != ' ' && valSeg[end] != '\t')
+                end++;
+            return valSeg[0 .. end];
+        }
         pos = idx + 1;
     }
     return "";
@@ -788,4 +859,41 @@ unittest
     assert(uc.canFind(`winget-id "DevCentr.Vibrato"`));
     assert(filesIncludeName(["dist/payload/update-config.kdl"], "update-config.kdl"));
     assert(!filesIncludeName(["dist/payload/Vibrato.exe"], "update-config.kdl"));
+}
+
+unittest
+{
+    auto kdl = `installer {
+  name "Pathman GUI"
+  version "0.4.0"
+  id "DevCentr.PathmanGui"
+  exe "pathman-gui.exe"
+  post-install {
+    run "pathman.exe" args="extend sync --scope=user --stub=\"{instdir}\\osh-shim.exe\""
+    run "pathman-gui.exe" skip-if-silent=true no-wait=true
+  }
+  pre-uninstall {
+    run "pathman.exe" args="where-patch uninstall"
+  }
+  files {
+    file "pathman-gui.exe"
+  }
+}`;
+    auto p = parseKdl(kdl, ".");
+    assert(p.postInstall.length == 2);
+    assert(p.postInstall[0].exe == "pathman.exe");
+    assert(p.postInstall[0].args == `extend sync --scope=user --stub="{instdir}\osh-shim.exe"`);
+    assert(!p.postInstall[0].skipIfSilent && !p.postInstall[0].noWait);
+    assert(p.postInstall[1].exe == "pathman-gui.exe");
+    assert(p.postInstall[1].skipIfSilent && p.postInstall[1].noWait);
+    assert(p.preUninstall.length == 1);
+    assert(p.preUninstall[0].exe == "pathman.exe");
+    assert(p.preUninstall[0].args == "where-patch uninstall");
+
+    auto round = parseKdl(toKdl(p), ".");
+    assert(round.postInstall.length == 2);
+    assert(round.postInstall[0].args == p.postInstall[0].args);
+    assert(round.postInstall[1].skipIfSilent && round.postInstall[1].noWait);
+    assert(round.preUninstall.length == 1);
+    assert(round.preUninstall[0].args == "where-patch uninstall");
 }
