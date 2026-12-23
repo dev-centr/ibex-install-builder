@@ -12,6 +12,9 @@
 !plugins/**
 !cleanup/
 !cleanup/**
+cleanup/*.exe
+cleanup/*.pdb
+cleanup/*.obj
 !shell/
 !shell/**
 !docs/
