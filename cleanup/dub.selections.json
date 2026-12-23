@@ -1,0 +1,12 @@
+{
+	"fileVersion": 1,
+	"versions": {
+		"bindbc-loader": "1.1.5",
+		"bindbc-wgpu": "0.27.0",
+		"dew": "0.1.24",
+		"dui": "0.3.0",
+		"protorpc": "0.1.1",
+		"tgc": "0.2.1",
+		"vello-d": "0.1.8"
+	}
+}

@@ -1,0 +1,30 @@
+{
+	"name": "ibex-cleanup",
+	"description": "Ibex piped coupled companion dialog asking whether to delete old installations after an upgrade.",
+	"authors": ["DevCentr"],
+	"license": "MIT",
+	"targetType": "executable",
+	"targetName": "ibex-cleanup",
+	"sourcePaths": ["source"],
+	"importPaths": ["source"],
+	"dependencies": {
+		"dew": "~>0.1.24",
+		"dui": "~>0.3.0",
+		"tgc": "~>0.2.0"
+	},
+	"configurations": [
+		{
+			"name": "default",
+			"targetType": "executable",
+			"mainSourceFile": "source/app.d",
+			"versions": ["Tgc_default"],
+			"lflags-windows-ldc": ["/SUBSYSTEM:WINDOWS", "/ENTRY:wmainCRTStartup"]
+		},
+		{
+			"name": "unittest",
+			"targetType": "executable",
+			"mainSourceFile": "source/app.d",
+			"versions": ["Tgc_default", "DewHeadless"]
+		}
+	]
+}

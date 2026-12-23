@@ -411,6 +411,20 @@ final class NsisPlugin : InstallerPlugin
         sb.formattedWrite("  WriteRegDWORD %s \"${UNINSTALL_KEY}\" \"NoModify\" 1\n", regRoot);
         sb.formattedWrite("  WriteRegDWORD %s \"${UNINSTALL_KEY}\" \"NoRepair\" 1\n", regRoot);
         sb.formattedWrite("  WriteUninstaller \"$INSTDIR\\uninstall.exe\"\n");
+        auto legacyOldPath = extra(project, "legacyInstallPath", "");
+        if (legacyOldPath.length > 0)
+        {
+            auto legacyName = escapeNsisLiteral(extra(project, "legacyInstallName", project.name ~ " (previous)"));
+            sb.put("\n  ; Coupled-companion legacy install cleanup (skipped under /S silent installs)\n");
+            sb.put("  ${IfNot} ${Silent}\n");
+            sb.put("    ${If} ${FileExists} \"$INSTDIR\\ibex-cleanup.exe\"\n");
+            sb.formattedWrite("      ${If} ${FileExists} \"%s\\*.*\"\n", escapeNsisQuotesOnly(legacyOldPath));
+            sb.formattedWrite("        Exec `\"$INSTDIR\\ibex-cleanup.exe\" --parent-hwnd=$HWNDPARENT --old-name=\"%s\" --old-path=\"%s\" --new-version=\"${PRODUCT_VERSION}\"`\n",
+                legacyName, escapeNsisQuotesOnly(legacyOldPath));
+            sb.put("      ${EndIf}\n");
+            sb.put("    ${EndIf}\n");
+            sb.put("  ${EndIf}\n");
+        }
         if (project.postInstall.length > 0)
         {
             sb.put("\n  ; Declarative post-install hooks\n");

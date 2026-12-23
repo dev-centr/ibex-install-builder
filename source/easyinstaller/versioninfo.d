@@ -4,7 +4,7 @@ module easyinstaller.versioninfo;
 enum string appName = "ibex";
 enum string appDisplayName = "Ibex";
 enum string appExpansion = "Install Builder EXtension";
-enum string appVersion = "0.2.0";
+enum string appVersion = "0.3.0";
 enum string appTagline = "Install Builder Extension — author packages and put tools on PATH";
 
 string buildId()
