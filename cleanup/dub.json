@@ -8,8 +8,8 @@
 	"sourcePaths": ["source"],
 	"importPaths": ["source"],
 	"dependencies": {
-		"dew": "~>0.1.24",
-		"dui": "~>0.3.0",
+		"dew": "~>0.1.25",
+		"dui": "~>0.5.1",
 		"tgc": "~>0.2.0"
 	},
 	"configurations": [
