@@ -3,14 +3,14 @@ module easyinstaller.plugins.nsis;
 import easyinstaller.plugin;
 import easyinstaller.project : InstallerProject, effectiveShims, extra, filesIncludeName, startMenuShortcutWarnings, useLegacyRawPath, wantsStartMenuShortcut, writeUpdateConfigFile;
 import easyinstaller.shim_registry : stageOshShimAssets;
-import std.algorithm : canFind;
+import std.algorithm : canFind, endsWith;
 import std.array : appender;
 import std.file : exists, isDir, mkdirRecurse, write;
 import std.format : formattedWrite;
 import std.path : buildPath, dirName;
 import std.process : Config, environment, execute;
 import std.stdio : stderr;
-import std.string : replace, toLower;
+import std.string : indexOf, lastIndexOf, replace, split, strip, toLower;
 
 final class NsisPlugin : InstallerPlugin
 {
@@ -55,7 +55,10 @@ final class NsisPlugin : InstallerPlugin
             ExtraField("outFile", "string", "", "OutFile name (default: <name>-setup.exe)"),
             ExtraField("compressor", "string", "lzma", "NSIS compression method (lzma, zlib, bzip2, none)"),
             ExtraField("startMenuName", "string", "${PRODUCT_NAME}", "Start menu shortcut name"),
+            ExtraField("startMenuFolder", "string", "", "Optional Start menu subfolder under $SMPROGRAMS (e.g. DevCentr)"),
             ExtraField("startMenuComment", "string", "", "Start menu shortcut description comment"),
+            ExtraField("legacyStartMenuNames", "string", "", "Comma-separated legacy Start menu shortcut names (relative to $SMPROGRAMS, without .lnk) to delete on install and uninstall"),
+            ExtraField("appPathAliases", "string", "", "Comma-separated App Paths executable aliases (e.g. DevHome.exe,DevCentr.exe) registered under HKCU/HKLM App Paths"),
         ];
     }
     string detectGui()
@@ -123,7 +126,10 @@ final class NsisPlugin : InstallerPlugin
 
         auto wantShortcut = wantsStartMenuShortcut(project);
         auto smName = extra(project, "startMenuName", "${PRODUCT_NAME}");
+        auto smFolder = normalizeRelBackslash(extra(project, "startMenuFolder", ""));
         auto smComment = extra(project, "startMenuComment", "");
+        auto legacySmNames = parseLegacyShortcutList(extra(project, "legacyStartMenuNames", ""));
+        auto appPathAliases = parseCsvList(extra(project, "appPathAliases", ""));
         foreach (warning; startMenuShortcutWarnings(project))
         {
             stderr.writeln("warning: ", warning);
@@ -376,24 +382,49 @@ final class NsisPlugin : InstallerPlugin
         {
             auto exeWin = escapeNsisLiteral(project.exe.replace("/", `\`));
             auto smNameEsc = escapeNsisQuotesOnly(smName);
+            auto smFolderEsc = escapeNsisQuotesOnly(smFolder);
+            auto smLnkRel = smFolder.length ? (smFolderEsc ~ `\` ~ smNameEsc) : smNameEsc;
             sb.formattedWrite("\n  ; Start menu shortcut\n");
             sb.formattedWrite("  SetShellVarContext %s\n", isAdmin ? "all" : "current");
-            sb.formattedWrite("  Delete \"$SMPROGRAMS\\%s.lnk\"\n", smNameEsc);
+            foreach (leg; legacySmNames)
+            {
+                auto legEsc = escapeNsisQuotesOnly(leg);
+                sb.formattedWrite("  Delete \"$SMPROGRAMS\\%s.lnk\"\n", legEsc);
+                auto legParent = parentBackslash(leg);
+                if (legParent.length && legParent.toLower != smFolder.toLower)
+                    sb.formattedWrite("  RMDir \"$SMPROGRAMS\\%s\"\n", escapeNsisQuotesOnly(legParent));
+            }
+            if (smFolder.length)
+                sb.formattedWrite("  CreateDirectory \"$SMPROGRAMS\\%s\"\n", smFolderEsc);
+            sb.formattedWrite("  Delete \"$SMPROGRAMS\\%s.lnk\"\n", smLnkRel);
             if (smComment.length)
                 sb.formattedWrite(
                     "  CreateShortcut \"$SMPROGRAMS\\%s.lnk\" \"$INSTDIR\\%s\" \"\" \"$INSTDIR\\%s\" 0 SW_SHOWNORMAL \"\" \"%s\"\n",
-                    smNameEsc, exeWin, exeWin, escapeNsisLiteral(smComment));
+                    smLnkRel, exeWin, exeWin, escapeNsisLiteral(smComment));
             else
                 sb.formattedWrite("  CreateShortcut \"$SMPROGRAMS\\%s.lnk\" \"$INSTDIR\\%s\" \"\" \"$INSTDIR\\%s\" 0\n",
-                    smNameEsc, exeWin, exeWin);
+                    smLnkRel, exeWin, exeWin);
             sb.formattedWrite("  System::Call 'shell32::SHChangeNotify(i 0x00002000, i 0x0005, w \"$INSTDIR\\%s\", i 0)'\n", exeWin);
-            sb.formattedWrite("  System::Call 'shell32::SHChangeNotify(i 0x00002000, i 0x0005, w \"$SMPROGRAMS\\%s.lnk\", i 0)'\n", smNameEsc);
+            sb.formattedWrite("  System::Call 'shell32::SHChangeNotify(i 0x00002000, i 0x0005, w \"$SMPROGRAMS\\%s.lnk\", i 0)'\n", smLnkRel);
+            if (smFolder.length)
+                sb.formattedWrite("  System::Call 'shell32::SHChangeNotify(i 0x00001000, i 0x0005, w \"$SMPROGRAMS\\%s\", i 0)'\n", smFolderEsc);
             sb.formattedWrite("  System::Call 'shell32::SHChangeNotify(i 0x00001000, i 0x0005, w \"$SMPROGRAMS\", i 0)'\n");
             sb.formattedWrite("  System::Call 'shell32::SHChangeNotify(i 0x08000000, i 0x0000, i 0, i 0)'\n");
             sb.put("  nsExec::Exec /TIMEOUT=25000 `\"$R9\" -NoProfile -InputFormat None -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -Command \"$$d=@('Microsoft.Windows.StartMenuExperienceHost_*','MicrosoftWindows.Client.CBS_*','Microsoft.Windows.Search_*')|%{Join-Path $$env:LOCALAPPDATA ('Packages\\'+$$_+'\\TempState')}|Resolve-Path -EA 0;if($$d){for($$i=0;$$i -lt 2;$$i++){Stop-Process -Name StartMenuExperienceHost,SearchHost -Force -EA 0;sleep -m 250;$$l=0;foreach($$p in $$d){gci -LiteralPath $$p.ProviderPath -File -EA 0|?{$$_.Name -like 'TileCache_*' -or $$_.Name -like '*UnifiedTileModelCache.dat'}|%{rm -LiteralPath $$_.FullName -Force -EA 0;if(Test-Path -LiteralPath $$_.FullName){$$l++}}};if(!$$l){break}}}\"`\n");
             sb.put("  Pop $0\n");
             sb.put("  nsExec::Exec /TIMEOUT=3000 `\"$SYSDIR\\ie4uinit.exe\" -show`\n");
             sb.put("  Pop $0\n");
+        }
+        if (appPathAliases.length && project.exe.length)
+        {
+            auto exeWin = escapeNsisLiteral(project.exe.replace("/", `\`));
+            sb.formattedWrite("\n  ; App Paths aliases for Start menu search & Run\n");
+            foreach (aliasName; appPathAliases)
+            {
+                auto aEsc = escapeNsisLiteral(aliasName);
+                sb.formattedWrite("  WriteRegStr %s \"Software\\Microsoft\\Windows\\CurrentVersion\\App Paths\\%s\" \"\" \"$INSTDIR\\%s\"\n", regRoot, aEsc, exeWin);
+                sb.formattedWrite("  WriteRegStr %s \"Software\\Microsoft\\Windows\\CurrentVersion\\App Paths\\%s\" \"Path\" \"$INSTDIR\"\n", regRoot, aEsc);
+            }
         }
 
         sb.formattedWrite("\n  ; Installed apps entry (Settings > Apps > Installed apps, and Programs and Features)\n");
@@ -509,10 +540,28 @@ final class NsisPlugin : InstallerPlugin
         }
         if (wantShortcut)
         {
+            auto smNameEsc = escapeNsisQuotesOnly(smName);
+            auto smFolderEsc = escapeNsisQuotesOnly(smFolder);
+            auto smLnkRel = smFolder.length ? (smFolderEsc ~ `\` ~ smNameEsc) : smNameEsc;
             sb.formattedWrite("  SetShellVarContext %s\n", isAdmin ? "all" : "current");
-            sb.formattedWrite("  Delete \"$SMPROGRAMS\\%s.lnk\"\n", escapeNsisQuotesOnly(smName));
+            sb.formattedWrite("  Delete \"$SMPROGRAMS\\%s.lnk\"\n", smLnkRel);
+            if (smFolder.length)
+                sb.formattedWrite("  RMDir \"$SMPROGRAMS\\%s\"\n", smFolderEsc);
+            foreach (leg; legacySmNames)
+            {
+                auto legEsc = escapeNsisQuotesOnly(leg);
+                sb.formattedWrite("  Delete \"$SMPROGRAMS\\%s.lnk\"\n", legEsc);
+                auto legParent = parentBackslash(leg);
+                if (legParent.length)
+                    sb.formattedWrite("  RMDir \"$SMPROGRAMS\\%s\"\n", escapeNsisQuotesOnly(legParent));
+            }
             sb.formattedWrite("  System::Call 'shell32::SHChangeNotify(i 0x00001000, i 0x0005, w \"$SMPROGRAMS\", i 0)'\n");
             sb.formattedWrite("  System::Call 'shell32::SHChangeNotify(i 0x08000000, i 0x0000, i 0, i 0)'\n");
+        }
+        if (appPathAliases.length && project.exe.length)
+        {
+            foreach (aliasName; appPathAliases)
+                sb.formattedWrite("  DeleteRegKey %s \"Software\\Microsoft\\Windows\\CurrentVersion\\App Paths\\%s\"\n", regRoot, escapeNsisLiteral(aliasName));
         }
         sb.formattedWrite("  DeleteRegKey %s \"${UNINSTALL_KEY}\"\n", regRoot);
         sb.formattedWrite("  RMDir /r \"$INSTDIR\"\n");
@@ -553,6 +602,52 @@ private string escapeNsisLiteral(string s) pure @safe
 private string escapeNsisQuotesOnly(string s) pure @safe
 {
     return s.replace(`"`, `$\"`);
+}
+
+private string normalizeRelBackslash(string s) pure @safe
+{
+    auto r = s.strip.replace("/", `\`);
+    while (r.length && r[0] == '\\')
+        r = r[1 .. $];
+    while (r.length && r[$ - 1] == '\\')
+        r = r[0 .. $ - 1];
+    return r;
+}
+
+private string parentBackslash(string rel) pure @safe
+{
+    auto idx = rel.lastIndexOf('\\');
+    if (idx <= 0)
+        return "";
+    return rel[0 .. idx];
+}
+
+private string[] parseCsvList(string raw) pure @safe
+{
+    string[] res;
+    if (!raw.length)
+        return res;
+    foreach (part; raw.split(","))
+    {
+        auto t = part.strip;
+        if (t.length)
+            res ~= t;
+    }
+    return res;
+}
+
+private string[] parseLegacyShortcutList(string raw) pure @safe
+{
+    string[] res;
+    foreach (item; parseCsvList(raw))
+    {
+        auto t = normalizeRelBackslash(item);
+        if (t.length >= 4 && t[$ - 4 .. $].toLower == ".lnk")
+            t = t[0 .. $ - 4];
+        if (t.length)
+            res ~= t;
+    }
+    return res;
 }
 
 private string expandHookArgsNsis(string args) pure @safe
@@ -821,4 +916,57 @@ unittest
     assert(startMenuShortcutWarnings(q).length == 0);
     q.appKind = "gui";
     assert(startMenuShortcutWarnings(q).length == 1);
+}
+
+unittest
+{
+    import std.algorithm : count;
+    import std.file : readText, rmdirRecurse, tempDir;
+    auto tmp = buildPath(tempDir(), "ibex-nsis-folder-alias-test");
+    if (exists(tmp)) rmdirRecurse(tmp);
+    mkdirRecurse(tmp);
+    scope (exit) if (exists(tmp)) rmdirRecurse(tmp);
+
+    InstallerProject p;
+    p.rootDir = tmp;
+    p.name = "DevHome";
+    p.id = "org.devcentr.DevHome";
+    p.version_ = "0.8.0";
+    p.publisher = "DevCentr";
+    p.exe = "DevHome.exe";
+    p.appKind = "gui";
+    p.files = ["DevHome.exe"];
+    p.extras["startMenuFolder"] = "DevCentr";
+    p.extras["startMenuName"] = "DevHome";
+    p.extras["startMenuComment"] = "DevCentr — Development Orchestration Suite";
+    p.extras["legacyStartMenuNames"] = `DevCentr Vibrato, DevCentr\DevCentr.lnk`;
+    p.extras["appPathAliases"] = "DevHome.exe, DevCentr.exe";
+
+    auto plug = new NsisPlugin();
+    auto outDir = buildPath(tmp, "dist");
+    plug.emitSources(p, outDir);
+    auto t = readText(buildPath(outDir, "DevHome.nsi"));
+
+    // Subfolder creation, shortcut creation, and uninstall cleanup
+    assert(t.canFind(`CreateDirectory "$SMPROGRAMS\DevCentr"`));
+    assert(t.canFind(`CreateShortcut "$SMPROGRAMS\DevCentr\DevHome.lnk" "$INSTDIR\DevHome.exe"`));
+    assert(t.count(`Delete "$SMPROGRAMS\DevCentr\DevHome.lnk"`) == 2);
+    assert(t.canFind(`SHChangeNotify(i 0x00001000, i 0x0005, w "$SMPROGRAMS\DevCentr", i 0)`));
+    assert(t.canFind(`RMDir "$SMPROGRAMS\DevCentr"`));
+
+    // Legacy shortcuts cleaned up on both install and uninstall
+    assert(t.count(`Delete "$SMPROGRAMS\DevCentr Vibrato.lnk"`) == 2);
+    assert(t.count(`Delete "$SMPROGRAMS\DevCentr\DevCentr.lnk"`) == 2);
+    // During install, don't RMDir the active startMenuFolder ("DevCentr")
+    auto uninstIdx = t.indexOf(`Section "Uninstall"`);
+    assert(uninstIdx > 0);
+    assert(!t[0 .. uninstIdx].canFind(`RMDir "$SMPROGRAMS\DevCentr"`));
+
+    // App Paths aliases registered on install and removed on uninstall
+    assert(t.canFind(`WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\App Paths\DevHome.exe" "" "$INSTDIR\DevHome.exe"`));
+    assert(t.canFind(`WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\App Paths\DevHome.exe" "Path" "$INSTDIR"`));
+    assert(t.canFind(`WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\App Paths\DevCentr.exe" "" "$INSTDIR\DevHome.exe"`));
+    assert(t.canFind(`WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\App Paths\DevCentr.exe" "Path" "$INSTDIR"`));
+    assert(t.canFind(`DeleteRegKey HKCU "Software\Microsoft\Windows\CurrentVersion\App Paths\DevHome.exe"`));
+    assert(t.canFind(`DeleteRegKey HKCU "Software\Microsoft\Windows\CurrentVersion\App Paths\DevCentr.exe"`));
 }
