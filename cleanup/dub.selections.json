@@ -4,7 +4,7 @@
 		"bindbc-loader": "1.1.5",
 		"bindbc-wgpu": "0.27.0",
 		"dew": "0.1.25",
-		"dui": "0.5.1",
+		"dui": "0.7.1",
 		"protorpc": "0.1.1",
 		"tgc": "0.2.1",
 		"vello-d": "0.1.8"
