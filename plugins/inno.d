@@ -58,6 +58,7 @@ final class InnoPlugin : InstallerPlugin
             ExtraField("solid", "bool", "true", "SolidCompression"),
             ExtraField("outputBaseFilename", "string", "", "OutputBaseFilename (default: <name>-setup)"),
             ExtraField("privilegesRequired", "string", "", "lowest (default for user scope) or admin (default for machine scope)"),
+            ExtraField("allowMachineInstall", "bool", "true", "Show UAC-gated 'Install for all users (Program Files)' choice on user-scope installers"),
             ExtraField("startMenuName", "string", "", "Start menu shortcut name (defaults to project name)"),
             ExtraField("startMenuComment", "string", "", "Start menu shortcut description comment"),
         ];
@@ -108,11 +109,15 @@ final class InnoPlugin : InstallerPlugin
         auto isMachineScope = project.shimScope.toLower == "machine";
         auto privReq = extra(project, "privilegesRequired", isMachineScope ? "admin" : "lowest");
         auto isAdmin = privReq.toLower == "admin";
-        auto defaultDir = isAdmin ? (`{autopf}\` ~ project.name) : (`{localappdata}\` ~ project.name);
+        auto allowMachine = !isAdmin && extraFlag(project, "allowMachineInstall", true);
+        auto defaultDir = (isAdmin || allowMachine) ? (`{autopf}\` ~ project.name) : (`{localappdata}\` ~ project.name);
         auto installDir = extra(project, "installDir", defaultDir);
+        if (allowMachine)
+            installDir = rewriteLocalAppDataToAutoPf(installDir, project.name);
         auto shims = effectiveShims(project);
         auto legacyPath = useLegacyRawPath(project);
         auto scopeArg = isMachineScope ? "Machine" : "User";
+        auto runtimeScopeArg = allowMachine ? "{code:IbexScope}" : scopeArg;
         auto wantShortcut = wantsStartMenuShortcut(project);
         auto smName = extra(project, "startMenuName", project.name);
         auto smComment = extra(project, "startMenuComment", "");
@@ -141,6 +146,8 @@ final class InnoPlugin : InstallerPlugin
         sb.formattedWrite("AppPublisher=%s\n", project.publisher);
         sb.formattedWrite("DefaultDirName=%s\n", installDir);
         sb.formattedWrite("PrivilegesRequired=%s\n", privReq);
+        if (allowMachine)
+            sb.formattedWrite("PrivilegesRequiredOverridesAllowed=dialog commandline\n");
         sb.formattedWrite("OutputDir=.\n");
         sb.formattedWrite("OutputBaseFilename=%s\n", baseNameOut);
         sb.formattedWrite("Compression=%s\n", compression);
@@ -205,7 +212,7 @@ final class InnoPlugin : InstallerPlugin
                 auto targetWin = s.target.replace("/", `\`);
                 sb.formattedWrite(
                     "Filename: \"{sys}\\WindowsPowerShell\\v1.0\\powershell.exe\"; Parameters: \"-NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File \"\"{app}\\register-osh-shim.ps1\"\" -Action Register -Command \"\"%s\"\" -TargetExe \"\"{app}\\%s\"\" -StubExe \"\"{app}\\osh-shim.exe\"\" -Owner \"\"ibex\"\" -Package \"\"%s\"\" -PackageVersion \"\"%s\"\" -Scope %s\"; Flags: runhidden waituntilterminated\n",
-                    s.command, targetWin, project.id, project.version_, scopeArg
+                    s.command, targetWin, project.id, project.version_, runtimeScopeArg
                 );
             }
             foreach (h; project.postInstall)
@@ -245,52 +252,84 @@ final class InnoPlugin : InstallerPlugin
             {
                 sb.formattedWrite(
                     "Filename: \"{sys}\\WindowsPowerShell\\v1.0\\powershell.exe\"; Parameters: \"-NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File \"\"{app}\\register-osh-shim.ps1\"\" -Action Unregister -Command \"\"%s\"\" -Owner \"\"ibex\"\" -Package \"\"%s\"\" -Scope %s\"; Flags: runhidden waituntilterminated; RunOnceId: \"UnregisterOshShim_%s\"\n",
-                    s.command, project.id, scopeArg, sanitizeRunOnceId(s.command)
+                    s.command, project.id, runtimeScopeArg, sanitizeRunOnceId(s.command)
                 );
             }
         }
-        if (shims.length == 0 && legacyPath)
+        if (allowMachine || (shims.length == 0 && legacyPath))
         {
-            auto innoHive = isAdmin ? "HKEY_LOCAL_MACHINE" : "HKEY_CURRENT_USER";
-            auto innoSubKey = isAdmin ? `SYSTEM\CurrentControlSet\Control\Session Manager\Environment` : "Environment";
-            // Explicit SH-15 legacy escape hatch (path-mode "legacy-path") supporting user/machine scope and uninstall cleanup.
             sb.formattedWrite("\n[Code]\n");
-            sb.formattedWrite("function NormalizePathList(S: string): string;\n");
-            sb.formattedWrite("begin\n");
-            sb.formattedWrite("  Result := S;\n");
-            sb.formattedWrite("  while (Length(Result) > 0) and (Result[1] = ';') do Delete(Result, 1, 1);\n");
-            sb.formattedWrite("  while (Length(Result) > 0) and (Result[Length(Result)] = ';') do Delete(Result, Length(Result), 1);\n");
-            sb.formattedWrite("end;\n\n");
-            sb.formattedWrite("procedure CurStepChanged(CurStep: TSetupStep);\n");
-            sb.formattedWrite("var OrigPath, AppDir, NewPath: string;\n");
-            sb.formattedWrite("begin\n");
-            sb.formattedWrite("  if CurStep <> ssPostInstall then exit;\n");
-            sb.formattedWrite("  AppDir := RemoveBackslashUnlessRoot(ExpandConstant('{app}'));\n");
-            sb.formattedWrite("  if not RegQueryStringValue(%s, '%s', 'Path', OrigPath) then OrigPath := '';\n", innoHive, innoSubKey);
-            sb.formattedWrite("  OrigPath := NormalizePathList(OrigPath);\n");
-            sb.formattedWrite("  if Pos(';' + Uppercase(AppDir) + ';', ';' + Uppercase(OrigPath) + ';') > 0 then exit;\n");
-            sb.formattedWrite("  if OrigPath = '' then NewPath := AppDir else NewPath := OrigPath + ';' + AppDir;\n");
-            sb.formattedWrite("  RegWriteExpandStringValue(%s, '%s', 'Path', NewPath);\n", innoHive, innoSubKey);
-            sb.formattedWrite("end;\n\n");
-            sb.formattedWrite("procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);\n");
-            sb.formattedWrite("var OrigPath, AppDir, UpperApp, CleanPath, Part, OutPath: string; P: Integer;\n");
-            sb.formattedWrite("begin\n");
-            sb.formattedWrite("  if CurUninstallStep <> usPostUninstall then exit;\n");
-            sb.formattedWrite("  AppDir := RemoveBackslashUnlessRoot(ExpandConstant('{app}'));\n");
-            sb.formattedWrite("  UpperApp := Uppercase(AppDir);\n");
-            sb.formattedWrite("  if not RegQueryStringValue(%s, '%s', 'Path', OrigPath) then exit;\n", innoHive, innoSubKey);
-            sb.formattedWrite("  CleanPath := NormalizePathList(OrigPath);\n");
-            sb.formattedWrite("  OutPath := '';\n");
-            sb.formattedWrite("  while CleanPath <> '' do begin\n");
-            sb.formattedWrite("    P := Pos(';', CleanPath);\n");
-            sb.formattedWrite("    if P = 0 then begin Part := CleanPath; CleanPath := ''; end\n");
-            sb.formattedWrite("    else begin Part := Copy(CleanPath, 1, P - 1); CleanPath := Copy(CleanPath, P + 1, Length(CleanPath)); end;\n");
-            sb.formattedWrite("    if (Part <> '') and (Uppercase(RemoveBackslashUnlessRoot(Part)) <> UpperApp) then begin\n");
-            sb.formattedWrite("      if OutPath = '' then OutPath := Part else OutPath := OutPath + ';' + Part;\n");
-            sb.formattedWrite("    end;\n");
-            sb.formattedWrite("  end;\n");
-            sb.formattedWrite("  RegWriteExpandStringValue(%s, '%s', 'Path', OutPath);\n", innoHive, innoSubKey);
-            sb.formattedWrite("end;\n");
+            if (allowMachine)
+            {
+                sb.formattedWrite("function IbexScope(Param: string): string;\n");
+                sb.formattedWrite("begin\n");
+                sb.formattedWrite("  if IsAdminInstallMode then Result := 'Machine' else Result := 'User';\n");
+                sb.formattedWrite("end;\n");
+            }
+            if (shims.length == 0 && legacyPath)
+            {
+                auto innoHive = isAdmin ? "HKEY_LOCAL_MACHINE" : "HKEY_CURRENT_USER";
+                auto innoSubKey = isAdmin ? `SYSTEM\CurrentControlSet\Control\Session Manager\Environment` : "Environment";
+                // Explicit SH-15 legacy escape hatch (path-mode "legacy-path") supporting user/machine scope and uninstall cleanup.
+                if (allowMachine)
+                    sb.formattedWrite("\n");
+                sb.formattedWrite("function NormalizePathList(S: string): string;\n");
+                sb.formattedWrite("begin\n");
+                sb.formattedWrite("  Result := S;\n");
+                sb.formattedWrite("  while (Length(Result) > 0) and (Result[1] = ';') do Delete(Result, 1, 1);\n");
+                sb.formattedWrite("  while (Length(Result) > 0) and (Result[Length(Result)] = ';') do Delete(Result, Length(Result), 1);\n");
+                sb.formattedWrite("end;\n\n");
+                sb.formattedWrite("procedure CurStepChanged(CurStep: TSetupStep);\n");
+                sb.formattedWrite("var OrigPath, AppDir, NewPath, SubKey: string; RootKey: Integer;\n");
+                sb.formattedWrite("begin\n");
+                sb.formattedWrite("  if CurStep <> ssPostInstall then exit;\n");
+                if (allowMachine)
+                {
+                    sb.formattedWrite("  if IsAdminInstallMode then begin RootKey := HKEY_LOCAL_MACHINE; SubKey := 'SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Environment'; end\n");
+                    sb.formattedWrite("  else begin RootKey := HKEY_CURRENT_USER; SubKey := 'Environment'; end;\n");
+                }
+                else
+                {
+                    sb.formattedWrite("  RootKey := %s;\n", innoHive);
+                    sb.formattedWrite("  SubKey := '%s';\n", innoSubKey);
+                }
+                sb.formattedWrite("  AppDir := RemoveBackslashUnlessRoot(ExpandConstant('{app}'));\n");
+                sb.formattedWrite("  if not RegQueryStringValue(RootKey, SubKey, 'Path', OrigPath) then OrigPath := '';\n");
+                sb.formattedWrite("  OrigPath := NormalizePathList(OrigPath);\n");
+                sb.formattedWrite("  if Pos(';' + Uppercase(AppDir) + ';', ';' + Uppercase(OrigPath) + ';') > 0 then exit;\n");
+                sb.formattedWrite("  if OrigPath = '' then NewPath := AppDir else NewPath := OrigPath + ';' + AppDir;\n");
+                sb.formattedWrite("  RegWriteExpandStringValue(RootKey, SubKey, 'Path', NewPath);\n");
+                sb.formattedWrite("end;\n\n");
+                sb.formattedWrite("procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);\n");
+                sb.formattedWrite("var OrigPath, AppDir, UpperApp, CleanPath, Part, OutPath, SubKey: string; P, RootKey: Integer;\n");
+                sb.formattedWrite("begin\n");
+                sb.formattedWrite("  if CurUninstallStep <> usPostUninstall then exit;\n");
+                if (allowMachine)
+                {
+                    sb.formattedWrite("  if IsAdminInstallMode then begin RootKey := HKEY_LOCAL_MACHINE; SubKey := 'SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Environment'; end\n");
+                    sb.formattedWrite("  else begin RootKey := HKEY_CURRENT_USER; SubKey := 'Environment'; end;\n");
+                }
+                else
+                {
+                    sb.formattedWrite("  RootKey := %s;\n", innoHive);
+                    sb.formattedWrite("  SubKey := '%s';\n", innoSubKey);
+                }
+                sb.formattedWrite("  AppDir := RemoveBackslashUnlessRoot(ExpandConstant('{app}'));\n");
+                sb.formattedWrite("  UpperApp := Uppercase(AppDir);\n");
+                sb.formattedWrite("  if not RegQueryStringValue(RootKey, SubKey, 'Path', OrigPath) then exit;\n");
+                sb.formattedWrite("  CleanPath := NormalizePathList(OrigPath);\n");
+                sb.formattedWrite("  OutPath := '';\n");
+                sb.formattedWrite("  while CleanPath <> '' do begin\n");
+                sb.formattedWrite("    P := Pos(';', CleanPath);\n");
+                sb.formattedWrite("    if P = 0 then begin Part := CleanPath; CleanPath := ''; end\n");
+                sb.formattedWrite("    else begin Part := Copy(CleanPath, 1, P - 1); CleanPath := Copy(CleanPath, P + 1, Length(CleanPath)); end;\n");
+                sb.formattedWrite("    if (Part <> '') and (Uppercase(RemoveBackslashUnlessRoot(Part)) <> UpperApp) then begin\n");
+                sb.formattedWrite("      if OutPath = '' then OutPath := Part else OutPath := OutPath + ';' + Part;\n");
+                sb.formattedWrite("    end;\n");
+                sb.formattedWrite("  end;\n");
+                sb.formattedWrite("  RegWriteExpandStringValue(RootKey, SubKey, 'Path', OutPath);\n");
+                sb.formattedWrite("end;\n");
+            }
         }
 
         write(iss, sb.data);
@@ -311,6 +350,20 @@ final class InnoPlugin : InstallerPlugin
             throw new Exception(msg ~ "\nISCC failed (exit " ~ toStr(r.status) ~ "):\n" ~ r.output);
         return msg ~ "\n" ~ r.output;
     }
+}
+
+private string rewriteLocalAppDataToAutoPf(string installDir, string fallbackName) pure @safe
+{
+    auto lower = installDir.toLower;
+    enum string p1 = `{localappdata}\programs\`;
+    enum string p2 = `{localappdata}\`;
+    if (lower.length >= p1.length && lower[0 .. p1.length] == p1)
+        return `{autopf}\` ~ installDir[p1.length .. $];
+    if (lower.length >= p2.length && lower[0 .. p2.length] == p2)
+        return `{autopf}\` ~ installDir[p2.length .. $];
+    if (!installDir.length)
+        return `{autopf}\` ~ fallbackName;
+    return installDir;
 }
 
 private string expandHookArgsInno(string args) pure @safe
@@ -433,4 +486,29 @@ unittest
     assert(hpText.canFind(`PreUninstall_hook.exe_cleanup`));
     // preUninstall hook must appear before shim Unregister in [UninstallRun]
     assert(hpText.indexOf("PreUninstall_hook.exe_cleanup") < hpText.indexOf("UnregisterOshShim_hook"));
+
+    // UAC-gated per-machine Program Files option (enabled by default on user-scope installers)
+    InstallerProject mp;
+    mp.rootDir = tmp;
+    mp.name = "DualScopeInno";
+    mp.id = "org.devcentr.dualscope";
+    mp.version_ = "1.0.0";
+    mp.exe = "dual.exe";
+    mp.addToPath = true;
+    mp.files = ["dual.exe"];
+    mp.extras["installDir"] = `{localappdata}\Programs\DevCentr`;
+    plug.emitSources(mp, outDir);
+    auto mpText = readText(buildPath(outDir, "DualScopeInno.iss"));
+    assert(mpText.canFind("PrivilegesRequired=lowest"));
+    assert(mpText.canFind("PrivilegesRequiredOverridesAllowed=dialog commandline"));
+    assert(mpText.canFind(`DefaultDirName={autopf}\DevCentr`));
+    assert(mpText.canFind("IsAdminInstallMode"));
+    assert(mpText.canFind("-Scope {code:IbexScope}"));
+
+    // Explicit opt-out keeps user-only Inno installer without overrides
+    mp.extras["allowMachineInstall"] = "false";
+    plug.emitSources(mp, outDir);
+    auto mpOff = readText(buildPath(outDir, "DualScopeInno.iss"));
+    assert(!mpOff.canFind("PrivilegesRequiredOverridesAllowed"));
+    assert(mpOff.canFind(`DefaultDirName={localappdata}\Programs\DevCentr`));
 }

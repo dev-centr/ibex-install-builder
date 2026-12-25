@@ -1,7 +1,7 @@
 module easyinstaller.plugins.nsis;
 
 import easyinstaller.plugin;
-import easyinstaller.project : InstallerProject, effectiveShims, extra, filesIncludeName, startMenuShortcutWarnings, useLegacyRawPath, wantsStartMenuShortcut, writeUpdateConfigFile;
+import easyinstaller.project : InstallerProject, effectiveShims, extra, extraFlag, filesIncludeName, startMenuShortcutWarnings, useLegacyRawPath, wantsStartMenuShortcut, writeUpdateConfigFile;
 import easyinstaller.shim_registry : stageOshShimAssets;
 import std.algorithm : canFind, endsWith;
 import std.array : appender;
@@ -52,6 +52,8 @@ final class NsisPlugin : InstallerPlugin
         return [
             ExtraField("installDir", "string", "", `NSIS InstallDir (default: $LOCALAPPDATA\${PRODUCT_NAME} for user, $PROGRAMFILES64\${PRODUCT_NAME} for admin)`),
             ExtraField("requestExecutionLevel", "string", "", "user (default for user scope) or admin (default for machine scope)"),
+            ExtraField("allowMachineInstall", "bool", "true", "Show UAC-gated 'Install for all users (Program Files)' radio option on user-scope installers"),
+            ExtraField("machineInstallDir", "string", "", `Program Files install directory when All Users is selected (default: $PROGRAMFILES64\<leaf>)`),
             ExtraField("outFile", "string", "", "OutFile name (default: <name>-setup.exe)"),
             ExtraField("compressor", "string", "lzma", "NSIS compression method (lzma, zlib, bzip2, none)"),
             ExtraField("startMenuName", "string", "${PRODUCT_NAME}", "Start menu shortcut name"),
@@ -102,10 +104,12 @@ final class NsisPlugin : InstallerPlugin
         auto isMachineScope = project.shimScope.toLower == "machine";
         auto execLevel = extra(project, "requestExecutionLevel", isMachineScope ? "admin" : "user");
         auto isAdmin = execLevel.toLower == "admin";
+        auto allowMachine = !isAdmin && extraFlag(project, "allowMachineInstall", true);
         auto defaultInstallDir = isAdmin
             ? `$PROGRAMFILES64\${PRODUCT_NAME}`
             : `$LOCALAPPDATA\${PRODUCT_NAME}`;
         auto installDir = extra(project, "installDir", defaultInstallDir);
+        auto machineDir = extra(project, "machineInstallDir", deriveMachineInstallDir(installDir));
         auto regRoot = isAdmin ? "HKLM" : "HKCU";
         auto shims = effectiveShims(project);
         auto legacyPath = useLegacyRawPath(project);
@@ -139,6 +143,11 @@ final class NsisPlugin : InstallerPlugin
         sb.formattedWrite("Unicode true\n");
         sb.formattedWrite("!include \"FileFunc.nsh\"\n");
         sb.formattedWrite("!include \"LogicLib.nsh\"\n");
+        if (allowMachine)
+        {
+            sb.formattedWrite("!include \"nsDialogs.nsh\"\n");
+            sb.formattedWrite("!include \"WinMessages.nsh\"\n");
+        }
         if (compressor == "none")
             sb.formattedWrite("SetCompress off\n");
         else if (compressor.length)
@@ -153,6 +162,8 @@ final class NsisPlugin : InstallerPlugin
         sb.formattedWrite("!define UNINSTALL_KEY \"Software\\\\Microsoft\\\\Windows\\\\CurrentVersion\\\\Uninstall\\\\${PRODUCT_ID}\"\n");
         sb.formattedWrite("InstallDirRegKey %s \"${UNINSTALL_KEY}\" \"InstallLocation\"\n", regRoot);
         sb.formattedWrite("RequestExecutionLevel %s\n", execLevel);
+        if (allowMachine)
+            sb.formattedWrite("Page custom IbexScopePageCreate IbexScopePageLeave\n");
         sb.formattedWrite("Page directory\n");
         sb.formattedWrite("Page instfiles\n");
         sb.formattedWrite("UninstPage uninstConfirm\n");
@@ -161,7 +172,132 @@ final class NsisPlugin : InstallerPlugin
         sb.put("Var IbexLogPath\n");
         sb.put("Var IbexVerbose\n");
         sb.put("Var IbexStdOut\n");
-        sb.put("Var IbexStdErr\n\n");
+        sb.put("Var IbexStdErr\n");
+        if (allowMachine)
+        {
+            sb.put("Var IbexIsAllUsers\n");
+            sb.put("Var IbexScopeDlg\n");
+            sb.put("Var IbexRadioUser\n");
+            sb.put("Var IbexRadioAll\n");
+            sb.put("Var IbexCmdParams\n");
+            sb.put("Var IbexScopeArg\n");
+            sb.formattedWrite("\nFunction .onInit\n");
+            sb.put("  StrCpy $IbexIsAllUsers \"0\"\n");
+            sb.put("  StrCpy $IbexScopeArg \"User\"\n");
+            sb.put("  SetShellVarContext current\n");
+            sb.put("  ${GetParameters} $IbexCmdParams\n");
+            sb.put("  ClearErrors\n");
+            sb.put("  ${GetOptions} $IbexCmdParams \"/ALLUSERS\" $R0\n");
+            sb.put("  ${IfNot} ${Errors}\n");
+            sb.put("    UserInfo::GetAccountType\n");
+            sb.put("    Pop $R1\n");
+            sb.put("    ${If} $R1 == \"Admin\"\n");
+            sb.put("      StrCpy $IbexIsAllUsers \"1\"\n");
+            sb.put("      StrCpy $IbexScopeArg \"Machine\"\n");
+            sb.put("      SetShellVarContext all\n");
+            sb.put("      SetRegView 64\n");
+            sb.put("      ClearErrors\n");
+            sb.put("      ${GetOptions} $IbexCmdParams \"/D=\" $R2\n");
+            sb.put("      ${If} ${Errors}\n");
+            sb.put("        ReadRegStr $R3 HKLM \"${UNINSTALL_KEY}\" \"InstallLocation\"\n");
+            sb.put("        ${If} $R3 != \"\"\n");
+            sb.put("          StrCpy $INSTDIR $R3\n");
+            sb.put("        ${Else}\n");
+            sb.formattedWrite("          StrCpy $INSTDIR \"%s\"\n", escapeNsisQuotesOnly(machineDir));
+            sb.put("        ${EndIf}\n");
+            sb.put("      ${EndIf}\n");
+            sb.put("    ${Else}\n");
+            sb.put("      ExecShell \"runas\" \"$EXEPATH\" \"$IbexCmdParams\"\n");
+            sb.put("      Quit\n");
+            sb.put("    ${EndIf}\n");
+            sb.put("  ${EndIf}\n");
+            sb.put("FunctionEnd\n\n");
+
+            sb.put("Function IbexScopeOnChange\n");
+            sb.put("  Pop $0\n");
+            sb.put("  ${NSD_GetState} $IbexRadioAll $0\n");
+            sb.put("  GetDlgItem $1 $HWNDPARENT 1\n");
+            sb.put("  ${If} $0 == ${BST_CHECKED}\n");
+            sb.put("    SendMessage $1 0x160C 0 1\n"); // BCM_SETSHIELD
+            sb.put("  ${Else}\n");
+            sb.put("    SendMessage $1 0x160C 0 0\n");
+            sb.put("  ${EndIf}\n");
+            sb.put("FunctionEnd\n\n");
+
+            sb.put("Function IbexScopePageCreate\n");
+            sb.put("  ${If} ${Silent}\n");
+            sb.put("    Abort\n");
+            sb.put("  ${EndIf}\n");
+            sb.put("  ${If} $IbexIsAllUsers == \"1\"\n");
+            sb.put("    Abort\n");
+            sb.put("  ${EndIf}\n");
+            sb.put("  nsDialogs::Create 1018\n");
+            sb.put("  Pop $IbexScopeDlg\n");
+            sb.put("  ${If} $IbexScopeDlg == error\n");
+            sb.put("    Abort\n");
+            sb.put("  ${EndIf}\n");
+            sb.put("  ${NSD_CreateLabel} 0 0 100% 18u \"Choose who should be able to use ${PRODUCT_NAME}:\"\n");
+            sb.put("  Pop $0\n");
+            sb.put("  ${NSD_CreateRadioButton} 8u 24u 95% 14u \"Install just for me (recommended)\"\n");
+            sb.put("  Pop $IbexRadioUser\n");
+            sb.put("  ${NSD_Check} $IbexRadioUser\n");
+            sb.put("  ${NSD_OnClick} $IbexRadioUser IbexScopeOnChange\n");
+            sb.put("  ${NSD_CreateLabel} 20u 39u 90% 24u \"Installs to your user folder with silent automatic updates (no admin prompt).\"\n");
+            sb.put("  Pop $0\n");
+            sb.put("  ${NSD_CreateRadioButton} 8u 70u 95% 14u \"Install for all users (Program Files)\"\n");
+            sb.put("  Pop $IbexRadioAll\n");
+            sb.put("  ${NSD_OnClick} $IbexRadioAll IbexScopeOnChange\n");
+            sb.put("  ${NSD_CreateLabel} 20u 85u 90% 26u \"Installs for all Windows accounts in Program Files (requires administrator approval via UAC).\"\n");
+            sb.put("  Pop $0\n");
+            sb.put("  GetDlgItem $1 $HWNDPARENT 1\n");
+            sb.put("  SendMessage $1 0x160C 0 0\n");
+            sb.put("  nsDialogs::Show\n");
+            sb.put("FunctionEnd\n\n");
+
+            sb.put("Function IbexScopePageLeave\n");
+            sb.put("  ${NSD_GetState} $IbexRadioAll $0\n");
+            sb.put("  ${If} $0 == ${BST_CHECKED}\n");
+            sb.put("    UserInfo::GetAccountType\n");
+            sb.put("    Pop $R1\n");
+            sb.put("    ${If} $R1 == \"Admin\"\n");
+            sb.put("      StrCpy $IbexIsAllUsers \"1\"\n");
+            sb.put("      StrCpy $IbexScopeArg \"Machine\"\n");
+            sb.put("      SetShellVarContext all\n");
+            sb.put("      SetRegView 64\n");
+            sb.formattedWrite("      StrCpy $INSTDIR \"%s\"\n", escapeNsisQuotesOnly(machineDir));
+            sb.put("    ${Else}\n");
+            sb.put("      ClearErrors\n");
+            sb.put("      ExecShell \"runas\" \"$EXEPATH\" \"/ALLUSERS $IbexCmdParams\"\n");
+            sb.put("      ${If} ${Errors}\n");
+            sb.put("        Abort\n");
+            sb.put("      ${EndIf}\n");
+            sb.put("      Quit\n");
+            sb.put("    ${EndIf}\n");
+            sb.put("  ${EndIf}\n");
+            sb.put("FunctionEnd\n\n");
+
+            sb.put("Function un.onInit\n");
+            sb.put("  StrCpy $IbexIsAllUsers \"0\"\n");
+            sb.put("  StrCpy $IbexScopeArg \"User\"\n");
+            sb.put("  SetShellVarContext current\n");
+            sb.put("  SetRegView 64\n");
+            sb.put("  ReadRegStr $R0 HKLM \"${UNINSTALL_KEY}\" \"InstallLocation\"\n");
+            sb.put("  ${If} $R0 != \"\"\n");
+            sb.put("  ${AndIf} $R0 == $INSTDIR\n");
+            sb.put("    StrCpy $IbexIsAllUsers \"1\"\n");
+            sb.put("    StrCpy $IbexScopeArg \"Machine\"\n");
+            sb.put("    SetShellVarContext all\n");
+            sb.put("    UserInfo::GetAccountType\n");
+            sb.put("    Pop $R1\n");
+            sb.put("    ${If} $R1 != \"Admin\"\n");
+            sb.put("      ${GetParameters} $R2\n");
+            sb.put("      ExecShell \"runas\" \"$EXEPATH\" \"$R2\"\n");
+            sb.put("      Quit\n");
+            sb.put("    ${EndIf}\n");
+            sb.put("  ${EndIf}\n");
+            sb.put("FunctionEnd\n");
+        }
+        sb.put("\n");
         sb.put("!macro DEFINE_IBEX_LOG PREFIX DEFAULT_DIR DEFAULT_FILE\n");
         sb.put("Function ${PREFIX}IbexLogInit\n");
         sb.put("  Push $R0\n  Push $R1\n  Push $R2\n");
@@ -356,9 +492,10 @@ final class NsisPlugin : InstallerPlugin
             foreach (s; shims)
             {
                 auto targetWin = s.target.replace("/", `\`);
+                auto runtimeScope = allowMachine ? "$IbexScopeArg" : scopeArg;
                 sb.formattedWrite(
                     "  nsExec::Exec /TIMEOUT=30000 `\"$R9\" -NoProfile -InputFormat None -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File \"$INSTDIR\\register-osh-shim.ps1\" -Action Register -Command \"%s\" -TargetExe \"$INSTDIR\\%s\" -StubExe \"$INSTDIR\\osh-shim.exe\" -Owner \"ibex\" -Package \"%s\" -PackageVersion \"${PRODUCT_VERSION}\" -Scope %s`\n",
-                    escapeNsisLiteral(s.command), escapeNsisLiteral(targetWin), escapeNsisLiteral(project.id), scopeArg
+                    escapeNsisLiteral(s.command), escapeNsisLiteral(targetWin), escapeNsisLiteral(project.id), runtimeScope
                 );
                 sb.formattedWrite("  Pop $0\n");
             }
@@ -370,10 +507,25 @@ final class NsisPlugin : InstallerPlugin
             // Explicit SH-15 legacy escape hatch (path-mode "legacy-path") without third-party EnVar plugin.
             sb.formattedWrite("  ; Legacy PATH append (path-mode=legacy-path)\n");
             sb.formattedWrite("  System::Call 'Kernel32::SetEnvironmentVariable(t \"IBEX_INSTDIR\", t \"$INSTDIR\")'\n");
-            sb.formattedWrite(
-                "  nsExec::Exec /TIMEOUT=25000 `\"$R9\" -NoProfile -InputFormat None -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -Command \"$$d=$$env:IBEX_INSTDIR; if ($$d) { $$norm=[IO.Path]::GetFullPath($$d).TrimEnd([char]92); $$k=%s.OpenSubKey('%s',$$true); if ($$k) { try { $$t=$$k.GetValueKind('Path') } catch { $$t=[Microsoft.Win32.RegistryValueKind]::ExpandString }; $$v=[string]$$k.GetValue('Path','',[Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames); $$parts=@($$v -split ';' | Where-Object { -not [string]::IsNullOrWhiteSpace($$_) }); $$has=$$false; foreach ($$p in $$parts) { if (([Environment]::ExpandEnvironmentVariables($$p).Trim().TrimEnd([char]92)) -ieq $$norm) { $$has=$$true; break } }; if (-not $$has) { $$newVal=(@($$parts+$$d) -join ';'); $$k.SetValue('Path',$$newVal,$$t) }; $$k.Close() } }\"`\n",
-                hiveExpr, regSubKey
-            );
+            if (allowMachine)
+            {
+                sb.formattedWrite("  ${If} $IbexIsAllUsers == \"1\"\n");
+                sb.formattedWrite(
+                    "    nsExec::Exec /TIMEOUT=25000 `\"$R9\" -NoProfile -InputFormat None -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -Command \"$$d=$$env:IBEX_INSTDIR; if ($$d) { $$norm=[IO.Path]::GetFullPath($$d).TrimEnd([char]92); $$k=[Microsoft.Win32.Registry]::LocalMachine.OpenSubKey('SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Environment',$$true); if ($$k) { try { $$t=$$k.GetValueKind('Path') } catch { $$t=[Microsoft.Win32.RegistryValueKind]::ExpandString }; $$v=[string]$$k.GetValue('Path','',[Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames); $$parts=@($$v -split ';' | Where-Object { -not [string]::IsNullOrWhiteSpace($$_) }); $$has=$$false; foreach ($$p in $$parts) { if (([Environment]::ExpandEnvironmentVariables($$p).Trim().TrimEnd([char]92)) -ieq $$norm) { $$has=$$true; break } }; if (-not $$has) { $$k.SetValue('Path',((@($$parts+$$d)) -join ';'),$$t) }; $$k.Close() } }\"`\n"
+                );
+                sb.formattedWrite("  ${Else}\n");
+                sb.formattedWrite(
+                    "    nsExec::Exec /TIMEOUT=25000 `\"$R9\" -NoProfile -InputFormat None -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -Command \"$$d=$$env:IBEX_INSTDIR; if ($$d) { $$norm=[IO.Path]::GetFullPath($$d).TrimEnd([char]92); $$k=[Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Environment',$$true); if ($$k) { try { $$t=$$k.GetValueKind('Path') } catch { $$t=[Microsoft.Win32.RegistryValueKind]::ExpandString }; $$v=[string]$$k.GetValue('Path','',[Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames); $$parts=@($$v -split ';' | Where-Object { -not [string]::IsNullOrWhiteSpace($$_) }); $$has=$$false; foreach ($$p in $$parts) { if (([Environment]::ExpandEnvironmentVariables($$p).Trim().TrimEnd([char]92)) -ieq $$norm) { $$has=$$true; break } }; if (-not $$has) { $$k.SetValue('Path',((@($$parts+$$d)) -join ';'),$$t) }; $$k.Close() } }\"`\n"
+                );
+                sb.formattedWrite("  ${EndIf}\n");
+            }
+            else
+            {
+                sb.formattedWrite(
+                    "  nsExec::Exec /TIMEOUT=25000 `\"$R9\" -NoProfile -InputFormat None -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -Command \"$$d=$$env:IBEX_INSTDIR; if ($$d) { $$norm=[IO.Path]::GetFullPath($$d).TrimEnd([char]92); $$k=%s.OpenSubKey('%s',$$true); if ($$k) { try { $$t=$$k.GetValueKind('Path') } catch { $$t=[Microsoft.Win32.RegistryValueKind]::ExpandString }; $$v=[string]$$k.GetValue('Path','',[Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames); $$parts=@($$v -split ';' | Where-Object { -not [string]::IsNullOrWhiteSpace($$_) }); $$has=$$false; foreach ($$p in $$parts) { if (([Environment]::ExpandEnvironmentVariables($$p).Trim().TrimEnd([char]92)) -ieq $$norm) { $$has=$$true; break } }; if (-not $$has) { $$newVal=(@($$parts+$$d) -join ';'); $$k.SetValue('Path',$$newVal,$$t) }; $$k.Close() } }\"`\n",
+                    hiveExpr, regSubKey
+                );
+            }
             sb.formattedWrite("  Pop $0\n");
             sb.formattedWrite("  SendMessage 0xffff 0x001A 0 \"STR:Environment\" /TIMEOUT=5000\n");
         }
@@ -385,7 +537,8 @@ final class NsisPlugin : InstallerPlugin
             auto smFolderEsc = escapeNsisQuotesOnly(smFolder);
             auto smLnkRel = smFolder.length ? (smFolderEsc ~ `\` ~ smNameEsc) : smNameEsc;
             sb.formattedWrite("\n  ; Start menu shortcut\n");
-            sb.formattedWrite("  SetShellVarContext %s\n", isAdmin ? "all" : "current");
+            if (!allowMachine)
+                sb.formattedWrite("  SetShellVarContext %s\n", isAdmin ? "all" : "current");
             foreach (leg; legacySmNames)
             {
                 auto legEsc = escapeNsisQuotesOnly(leg);
@@ -419,28 +572,64 @@ final class NsisPlugin : InstallerPlugin
         {
             auto exeWin = escapeNsisLiteral(project.exe.replace("/", `\`));
             sb.formattedWrite("\n  ; App Paths aliases for Start menu search & Run\n");
-            foreach (aliasName; appPathAliases)
+            if (allowMachine)
             {
-                auto aEsc = escapeNsisLiteral(aliasName);
-                sb.formattedWrite("  WriteRegStr %s \"Software\\Microsoft\\Windows\\CurrentVersion\\App Paths\\%s\" \"\" \"$INSTDIR\\%s\"\n", regRoot, aEsc, exeWin);
-                sb.formattedWrite("  WriteRegStr %s \"Software\\Microsoft\\Windows\\CurrentVersion\\App Paths\\%s\" \"Path\" \"$INSTDIR\"\n", regRoot, aEsc);
+                sb.formattedWrite("  ${If} $IbexIsAllUsers == \"1\"\n");
+                foreach (aliasName; appPathAliases)
+                {
+                    auto aEsc = escapeNsisLiteral(aliasName);
+                    sb.formattedWrite("    WriteRegStr HKLM \"Software\\Microsoft\\Windows\\CurrentVersion\\App Paths\\%s\" \"\" \"$INSTDIR\\%s\"\n", aEsc, exeWin);
+                    sb.formattedWrite("    WriteRegStr HKLM \"Software\\Microsoft\\Windows\\CurrentVersion\\App Paths\\%s\" \"Path\" \"$INSTDIR\"\n", aEsc);
+                }
+                sb.formattedWrite("  ${Else}\n");
+                foreach (aliasName; appPathAliases)
+                {
+                    auto aEsc = escapeNsisLiteral(aliasName);
+                    sb.formattedWrite("    WriteRegStr HKCU \"Software\\Microsoft\\Windows\\CurrentVersion\\App Paths\\%s\" \"\" \"$INSTDIR\\%s\"\n", aEsc, exeWin);
+                    sb.formattedWrite("    WriteRegStr HKCU \"Software\\Microsoft\\Windows\\CurrentVersion\\App Paths\\%s\" \"Path\" \"$INSTDIR\"\n", aEsc);
+                }
+                sb.formattedWrite("  ${EndIf}\n");
+            }
+            else
+            {
+                foreach (aliasName; appPathAliases)
+                {
+                    auto aEsc = escapeNsisLiteral(aliasName);
+                    sb.formattedWrite("  WriteRegStr %s \"Software\\Microsoft\\Windows\\CurrentVersion\\App Paths\\%s\" \"\" \"$INSTDIR\\%s\"\n", regRoot, aEsc, exeWin);
+                    sb.formattedWrite("  WriteRegStr %s \"Software\\Microsoft\\Windows\\CurrentVersion\\App Paths\\%s\" \"Path\" \"$INSTDIR\"\n", regRoot, aEsc);
+                }
             }
         }
 
         sb.formattedWrite("\n  ; Installed apps entry (Settings > Apps > Installed apps, and Programs and Features)\n");
-        sb.formattedWrite("  WriteRegStr %s \"${UNINSTALL_KEY}\" \"DisplayName\" \"${PRODUCT_NAME}\"\n", regRoot);
-        sb.formattedWrite("  WriteRegStr %s \"${UNINSTALL_KEY}\" \"DisplayVersion\" \"${PRODUCT_VERSION}\"\n", regRoot);
-        sb.formattedWrite("  WriteRegStr %s \"${UNINSTALL_KEY}\" \"Publisher\" \"${PRODUCT_PUBLISHER}\"\n", regRoot);
-        if (project.description.length)
-            sb.formattedWrite("  WriteRegStr %s \"${UNINSTALL_KEY}\" \"Comments\" \"%s\"\n", regRoot, escapeNsisLiteral(project.description));
-        if (project.exe.length)
-            sb.formattedWrite("  WriteRegStr %s \"${UNINSTALL_KEY}\" \"DisplayIcon\" \"$INSTDIR\\%s\"\n", regRoot,
-                escapeNsisLiteral(project.exe.replace("/", `\`)));
-        sb.formattedWrite("  WriteRegStr %s \"${UNINSTALL_KEY}\" \"InstallLocation\" \"$INSTDIR\"\n", regRoot);
-        sb.formattedWrite("  WriteRegStr %s \"${UNINSTALL_KEY}\" \"UninstallString\" '\"$INSTDIR\\uninstall.exe\"'\n", regRoot);
-        sb.formattedWrite("  WriteRegStr %s \"${UNINSTALL_KEY}\" \"QuietUninstallString\" '\"$INSTDIR\\uninstall.exe\" /S'\n", regRoot);
-        sb.formattedWrite("  WriteRegDWORD %s \"${UNINSTALL_KEY}\" \"NoModify\" 1\n", regRoot);
-        sb.formattedWrite("  WriteRegDWORD %s \"${UNINSTALL_KEY}\" \"NoRepair\" 1\n", regRoot);
+        void writeUninstallMeta(string hive, string indent)
+        {
+            sb.formattedWrite("%sWriteRegStr %s \"${UNINSTALL_KEY}\" \"DisplayName\" \"${PRODUCT_NAME}\"\n", indent, hive);
+            sb.formattedWrite("%sWriteRegStr %s \"${UNINSTALL_KEY}\" \"DisplayVersion\" \"${PRODUCT_VERSION}\"\n", indent, hive);
+            sb.formattedWrite("%sWriteRegStr %s \"${UNINSTALL_KEY}\" \"Publisher\" \"${PRODUCT_PUBLISHER}\"\n", indent, hive);
+            if (project.description.length)
+                sb.formattedWrite("%sWriteRegStr %s \"${UNINSTALL_KEY}\" \"Comments\" \"%s\"\n", indent, hive, escapeNsisLiteral(project.description));
+            if (project.exe.length)
+                sb.formattedWrite("%sWriteRegStr %s \"${UNINSTALL_KEY}\" \"DisplayIcon\" \"$INSTDIR\\%s\"\n", indent, hive,
+                    escapeNsisLiteral(project.exe.replace("/", `\`)));
+            sb.formattedWrite("%sWriteRegStr %s \"${UNINSTALL_KEY}\" \"InstallLocation\" \"$INSTDIR\"\n", indent, hive);
+            sb.formattedWrite("%sWriteRegStr %s \"${UNINSTALL_KEY}\" \"UninstallString\" '\"$INSTDIR\\uninstall.exe\"'\n", indent, hive);
+            sb.formattedWrite("%sWriteRegStr %s \"${UNINSTALL_KEY}\" \"QuietUninstallString\" '\"$INSTDIR\\uninstall.exe\" /S'\n", indent, hive);
+            sb.formattedWrite("%sWriteRegDWORD %s \"${UNINSTALL_KEY}\" \"NoModify\" 1\n", indent, hive);
+            sb.formattedWrite("%sWriteRegDWORD %s \"${UNINSTALL_KEY}\" \"NoRepair\" 1\n", indent, hive);
+        }
+        if (allowMachine)
+        {
+            sb.formattedWrite("  ${If} $IbexIsAllUsers == \"1\"\n");
+            writeUninstallMeta("HKLM", "    ");
+            sb.formattedWrite("  ${Else}\n");
+            writeUninstallMeta("HKCU", "    ");
+            sb.formattedWrite("  ${EndIf}\n");
+        }
+        else
+        {
+            writeUninstallMeta(regRoot, "  ");
+        }
         sb.formattedWrite("  WriteUninstaller \"$INSTDIR\\uninstall.exe\"\n");
         auto legacyOldPath = extra(project, "legacyInstallPath", "");
         if (legacyOldPath.length > 0)
@@ -520,9 +709,10 @@ final class NsisPlugin : InstallerPlugin
         }
         foreach (s; shims)
         {
+            auto runtimeScope = allowMachine ? "$IbexScopeArg" : scopeArg;
             sb.formattedWrite(
                 "  nsExec::Exec /TIMEOUT=30000 `\"$R9\" -NoProfile -InputFormat None -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File \"$INSTDIR\\register-osh-shim.ps1\" -Action Unregister -Command \"%s\" -Owner \"ibex\" -Package \"%s\" -Scope %s`\n",
-                escapeNsisLiteral(s.command), escapeNsisLiteral(project.id), scopeArg
+                escapeNsisLiteral(s.command), escapeNsisLiteral(project.id), runtimeScope
             );
             sb.formattedWrite("  Pop $0\n");
         }
@@ -531,10 +721,25 @@ final class NsisPlugin : InstallerPlugin
             auto hiveExpr = isAdmin ? "[Microsoft.Win32.Registry]::LocalMachine" : "[Microsoft.Win32.Registry]::CurrentUser";
             auto regSubKey = isAdmin ? `SYSTEM\CurrentControlSet\Control\Session Manager\Environment` : "Environment";
             sb.formattedWrite("  System::Call 'Kernel32::SetEnvironmentVariable(t \"IBEX_INSTDIR\", t \"$INSTDIR\")'\n");
-            sb.formattedWrite(
-                "  nsExec::Exec /TIMEOUT=25000 `\"$R9\" -NoProfile -InputFormat None -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -Command \"$$d=$$env:IBEX_INSTDIR; if ($$d) { $$norm=[IO.Path]::GetFullPath($$d).TrimEnd([char]92); $$k=%s.OpenSubKey('%s',$$true); if ($$k) { try { $$t=$$k.GetValueKind('Path') } catch { $$t=[Microsoft.Win32.RegistryValueKind]::ExpandString }; $$v=[string]$$k.GetValue('Path','',[Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames); $$parts=@($$v -split ';' | Where-Object { -not [string]::IsNullOrWhiteSpace($$_) -and (([Environment]::ExpandEnvironmentVariables($$_).Trim().TrimEnd([char]92)) -ine $$norm) }); $$k.SetValue('Path',($$parts -join ';'),$$t); $$k.Close() } }\"`\n",
-                hiveExpr, regSubKey
-            );
+            if (allowMachine)
+            {
+                sb.formattedWrite("  ${If} $IbexIsAllUsers == \"1\"\n");
+                sb.formattedWrite(
+                    "    nsExec::Exec /TIMEOUT=25000 `\"$R9\" -NoProfile -InputFormat None -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -Command \"$$d=$$env:IBEX_INSTDIR; if ($$d) { $$norm=[IO.Path]::GetFullPath($$d).TrimEnd([char]92); $$k=[Microsoft.Win32.Registry]::LocalMachine.OpenSubKey('SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Environment',$$true); if ($$k) { try { $$t=$$k.GetValueKind('Path') } catch { $$t=[Microsoft.Win32.RegistryValueKind]::ExpandString }; $$v=[string]$$k.GetValue('Path','',[Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames); $$parts=@($$v -split ';' | Where-Object { -not [string]::IsNullOrWhiteSpace($$_) -and (([Environment]::ExpandEnvironmentVariables($$_).Trim().TrimEnd([char]92)) -ine $$norm) }); $$k.SetValue('Path',($$parts -join ';'),$$t); $$k.Close() } }\"`\n"
+                );
+                sb.formattedWrite("  ${Else}\n");
+                sb.formattedWrite(
+                    "    nsExec::Exec /TIMEOUT=25000 `\"$R9\" -NoProfile -InputFormat None -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -Command \"$$d=$$env:IBEX_INSTDIR; if ($$d) { $$norm=[IO.Path]::GetFullPath($$d).TrimEnd([char]92); $$k=[Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Environment',$$true); if ($$k) { try { $$t=$$k.GetValueKind('Path') } catch { $$t=[Microsoft.Win32.RegistryValueKind]::ExpandString }; $$v=[string]$$k.GetValue('Path','',[Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames); $$parts=@($$v -split ';' | Where-Object { -not [string]::IsNullOrWhiteSpace($$_) -and (([Environment]::ExpandEnvironmentVariables($$_).Trim().TrimEnd([char]92)) -ine $$norm) }); $$k.SetValue('Path',($$parts -join ';'),$$t); $$k.Close() } }\"`\n"
+                );
+                sb.formattedWrite("  ${EndIf}\n");
+            }
+            else
+            {
+                sb.formattedWrite(
+                    "  nsExec::Exec /TIMEOUT=25000 `\"$R9\" -NoProfile -InputFormat None -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -Command \"$$d=$$env:IBEX_INSTDIR; if ($$d) { $$norm=[IO.Path]::GetFullPath($$d).TrimEnd([char]92); $$k=%s.OpenSubKey('%s',$$true); if ($$k) { try { $$t=$$k.GetValueKind('Path') } catch { $$t=[Microsoft.Win32.RegistryValueKind]::ExpandString }; $$v=[string]$$k.GetValue('Path','',[Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames); $$parts=@($$v -split ';' | Where-Object { -not [string]::IsNullOrWhiteSpace($$_) -and (([Environment]::ExpandEnvironmentVariables($$_).Trim().TrimEnd([char]92)) -ine $$norm) }); $$k.SetValue('Path',($$parts -join ';'),$$t); $$k.Close() } }\"`\n",
+                    hiveExpr, regSubKey
+                );
+            }
             sb.formattedWrite("  Pop $0\n");
             sb.formattedWrite("  SendMessage 0xffff 0x001A 0 \"STR:Environment\" /TIMEOUT=5000\n");
         }
@@ -543,7 +748,8 @@ final class NsisPlugin : InstallerPlugin
             auto smNameEsc = escapeNsisQuotesOnly(smName);
             auto smFolderEsc = escapeNsisQuotesOnly(smFolder);
             auto smLnkRel = smFolder.length ? (smFolderEsc ~ `\` ~ smNameEsc) : smNameEsc;
-            sb.formattedWrite("  SetShellVarContext %s\n", isAdmin ? "all" : "current");
+            if (!allowMachine)
+                sb.formattedWrite("  SetShellVarContext %s\n", isAdmin ? "all" : "current");
             sb.formattedWrite("  Delete \"$SMPROGRAMS\\%s.lnk\"\n", smLnkRel);
             if (smFolder.length)
                 sb.formattedWrite("  RMDir \"$SMPROGRAMS\\%s\"\n", smFolderEsc);
@@ -560,10 +766,34 @@ final class NsisPlugin : InstallerPlugin
         }
         if (appPathAliases.length && project.exe.length)
         {
-            foreach (aliasName; appPathAliases)
-                sb.formattedWrite("  DeleteRegKey %s \"Software\\Microsoft\\Windows\\CurrentVersion\\App Paths\\%s\"\n", regRoot, escapeNsisLiteral(aliasName));
+            if (allowMachine)
+            {
+                sb.formattedWrite("  ${If} $IbexIsAllUsers == \"1\"\n");
+                foreach (aliasName; appPathAliases)
+                    sb.formattedWrite("    DeleteRegKey HKLM \"Software\\Microsoft\\Windows\\CurrentVersion\\App Paths\\%s\"\n", escapeNsisLiteral(aliasName));
+                sb.formattedWrite("  ${Else}\n");
+                foreach (aliasName; appPathAliases)
+                    sb.formattedWrite("    DeleteRegKey HKCU \"Software\\Microsoft\\Windows\\CurrentVersion\\App Paths\\%s\"\n", escapeNsisLiteral(aliasName));
+                sb.formattedWrite("  ${EndIf}\n");
+            }
+            else
+            {
+                foreach (aliasName; appPathAliases)
+                    sb.formattedWrite("  DeleteRegKey %s \"Software\\Microsoft\\Windows\\CurrentVersion\\App Paths\\%s\"\n", regRoot, escapeNsisLiteral(aliasName));
+            }
         }
-        sb.formattedWrite("  DeleteRegKey %s \"${UNINSTALL_KEY}\"\n", regRoot);
+        if (allowMachine)
+        {
+            sb.formattedWrite("  ${If} $IbexIsAllUsers == \"1\"\n");
+            sb.formattedWrite("    DeleteRegKey HKLM \"${UNINSTALL_KEY}\"\n");
+            sb.formattedWrite("  ${Else}\n");
+            sb.formattedWrite("    DeleteRegKey HKCU \"${UNINSTALL_KEY}\"\n");
+            sb.formattedWrite("  ${EndIf}\n");
+        }
+        else
+        {
+            sb.formattedWrite("  DeleteRegKey %s \"${UNINSTALL_KEY}\"\n", regRoot);
+        }
         sb.formattedWrite("  RMDir /r \"$INSTDIR\"\n");
         sb.put("  !insertmacro IBEX_UNLOG \"INF\" \"Uninstall complete (exit=0)\"\n");
         sb.formattedWrite("SectionEnd\n");
@@ -588,6 +818,18 @@ final class NsisPlugin : InstallerPlugin
             throw new Exception(msg ~ "\nmakensis failed (exit " ~ toStr(r.status) ~ "):\n" ~ r.output);
         return msg ~ "\n" ~ r.output;
     }
+}
+
+private string deriveMachineInstallDir(string userInstallDir) pure @safe
+{
+    auto lower = userInstallDir.toLower;
+    enum string p1 = `$localappdata\programs\`;
+    enum string p2 = `$localappdata\`;
+    if (lower.length >= p1.length && lower[0 .. p1.length] == p1)
+        return `$PROGRAMFILES64\` ~ userInstallDir[p1.length .. $];
+    if (lower.length >= p2.length && lower[0 .. p2.length] == p2)
+        return `$PROGRAMFILES64\` ~ userInstallDir[p2.length .. $];
+    return `$PROGRAMFILES64\${PRODUCT_NAME}`;
 }
 
 private string escapeNsisLiteral(string s) pure @safe
@@ -969,4 +1211,20 @@ unittest
     assert(t.canFind(`WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\App Paths\DevCentr.exe" "Path" "$INSTDIR"`));
     assert(t.canFind(`DeleteRegKey HKCU "Software\Microsoft\Windows\CurrentVersion\App Paths\DevHome.exe"`));
     assert(t.canFind(`DeleteRegKey HKCU "Software\Microsoft\Windows\CurrentVersion\App Paths\DevCentr.exe"`));
+
+    // UAC-gated per-machine Program Files option enabled by default on user-scope installers
+    assert(t.canFind("IbexScopePageCreate"));
+    assert(t.canFind("0x160C 0 1"));
+    assert(t.canFind("/ALLUSERS"));
+    assert(t.canFind(`ExecShell "runas"`));
+    assert(t.canFind(`WriteRegStr HKLM "${UNINSTALL_KEY}" "DisplayName"`));
+    assert(t.canFind("Function un.onInit"));
+
+    // Opt-out removes the scope selector page and HKLM branches
+    p.extras["allowMachineInstall"] = "false";
+    plug.emitSources(p, outDir);
+    auto off = readText(buildPath(outDir, "DevHome.nsi"));
+    assert(!off.canFind("IbexScopePageCreate"));
+    assert(!off.canFind(`ExecShell "runas"`));
+    assert(!off.canFind(`WriteRegStr HKLM "${UNINSTALL_KEY}"`));
 }
