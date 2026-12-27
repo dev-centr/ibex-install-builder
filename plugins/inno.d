@@ -156,6 +156,20 @@ final class InnoPlugin : InstallerPlugin
         sb.formattedWrite("SetupLogging=yes\n");
         if (shims.length > 0 || legacyPath)
             sb.formattedWrite("ChangesEnvironment=yes\n");
+        if (project.components.length > 0)
+        {
+            sb.formattedWrite("\n[Components]\n");
+            sb.formattedWrite("Name: \"core\"; Description: \"%s (required)\"; Types: full compact custom; Flags: fixed\n", project.name);
+            foreach (c; project.components)
+            {
+                auto cid = sanitizeRunOnceId(c.id);
+                auto desc = c.title.length ? c.title : c.id;
+                if (c.defaultSelected)
+                    sb.formattedWrite("Name: \"%s\"; Description: \"%s\"; Types: full compact\n", cid, desc);
+                else
+                    sb.formattedWrite("Name: \"%s\"; Description: \"%s\"; Types: full\n", cid, desc);
+            }
+        }
         sb.formattedWrite("\n[Files]\n");
 
         if (project.files.canFind("*"))
@@ -192,6 +206,25 @@ final class InnoPlugin : InstallerPlugin
             sb.formattedWrite("; FreeCLI CLI Shims (SH-n): immutable dispatcher + registrar (no per-app PATH pollution)\n");
             sb.formattedWrite("Source: \"osh-shim.exe\"; DestDir: \"{app}\"; Flags: ignoreversion\n");
             sb.formattedWrite("Source: \"register-osh-shim.ps1\"; DestDir: \"{app}\"; Flags: ignoreversion\n");
+        }
+        foreach (c; project.components)
+        {
+            auto cid = sanitizeRunOnceId(c.id);
+            foreach (f; c.files)
+            {
+                auto absCheck = buildPath(project.rootDir, f);
+                if (!exists(absCheck) && c.filesOptional)
+                    continue;
+                auto relWin = f.replace("/", `\`);
+                if (exists(absCheck) && isDir(absCheck))
+                    sb.formattedWrite("Source: \"..\\%s\\*\"; DestDir: \"{app}\\%s\"; Components: %s; Flags: ignoreversion recursesubdirs createallsubdirs\n", relWin, relWin, cid);
+                else
+                {
+                    auto subDir = dirName(relWin);
+                    string dest = (subDir.length && subDir != ".") ? (`{app}\` ~ subDir) : `{app}`;
+                    sb.formattedWrite("Source: \"..\\%s\"; DestDir: \"%s\"; Components: %s; Flags: ignoreversion\n", relWin, dest, cid);
+                }
+            }
         }
 
         if (wantShortcut)
@@ -232,6 +265,19 @@ final class InnoPlugin : InstallerPlugin
                     sb.formattedWrite("Filename: \"{app}\\%s\"; Parameters: \"%s\"; Flags: %s\n", exeWin, argsExp, flags);
                 else
                     sb.formattedWrite("Filename: \"{app}\\%s\"; Flags: %s\n", exeWin, flags);
+            }
+            foreach (c; project.components)
+            {
+                auto cid = sanitizeRunOnceId(c.id);
+                foreach (h; c.postInstall)
+                {
+                    auto exeWin = h.exe.replace("/", `\`);
+                    auto argsExp = expandHookArgsInno(h.args);
+                    if (argsExp.length)
+                        sb.formattedWrite("Filename: \"{app}\\%s\"; Parameters: \"%s\"; Components: %s; Flags: runhidden waituntilterminated\n", exeWin, argsExp, cid);
+                    else
+                        sb.formattedWrite("Filename: \"{app}\\%s\"; Components: %s; Flags: runhidden waituntilterminated\n", exeWin, cid);
+                }
             }
         }
 

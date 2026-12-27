@@ -1,7 +1,7 @@
 module easyinstaller.plugins.nsis;
 
 import easyinstaller.plugin;
-import easyinstaller.project : InstallerProject, effectiveShims, extra, extraFlag, filesIncludeName, startMenuShortcutWarnings, useLegacyRawPath, wantsStartMenuShortcut, writeUpdateConfigFile;
+import easyinstaller.project : InstallerProject, OptionalComponent, defaultComponentSilentFlag, effectiveShims, extra, extraFlag, filesIncludeName, startMenuShortcutWarnings, useLegacyRawPath, wantsStartMenuShortcut, writeUpdateConfigFile;
 import easyinstaller.shim_registry : stageOshShimAssets;
 import std.algorithm : canFind, endsWith;
 import std.array : appender;
@@ -140,9 +140,12 @@ final class NsisPlugin : InstallerPlugin
         }
 
         auto sb = appender!string();
+        auto hasComponents = project.components.length > 0;
         sb.formattedWrite("Unicode true\n");
         sb.formattedWrite("!include \"FileFunc.nsh\"\n");
         sb.formattedWrite("!include \"LogicLib.nsh\"\n");
+        if (hasComponents)
+            sb.formattedWrite("!include \"Sections.nsh\"\n");
         if (allowMachine)
         {
             sb.formattedWrite("!include \"nsDialogs.nsh\"\n");
@@ -164,6 +167,8 @@ final class NsisPlugin : InstallerPlugin
         sb.formattedWrite("RequestExecutionLevel %s\n", execLevel);
         if (allowMachine)
             sb.formattedWrite("Page custom IbexScopePageCreate IbexScopePageLeave\n");
+        if (hasComponents)
+            sb.formattedWrite("Page components\n");
         sb.formattedWrite("Page directory\n");
         sb.formattedWrite("Page instfiles\n");
         sb.formattedWrite("UninstPage uninstConfirm\n");
@@ -173,6 +178,8 @@ final class NsisPlugin : InstallerPlugin
         sb.put("Var IbexVerbose\n");
         sb.put("Var IbexStdOut\n");
         sb.put("Var IbexStdErr\n");
+        if (!allowMachine && hasComponents)
+            sb.put("Var IbexCmdParams\n");
         if (allowMachine)
         {
             sb.put("Var IbexIsAllUsers\n");
@@ -211,6 +218,8 @@ final class NsisPlugin : InstallerPlugin
             sb.put("      Quit\n");
             sb.put("    ${EndIf}\n");
             sb.put("  ${EndIf}\n");
+            if (hasComponents)
+                sb.put("  Call IbexApplyComponentFlags\n");
             sb.put("FunctionEnd\n\n");
 
             sb.put("Function IbexScopeOnChange\n");
@@ -399,7 +408,15 @@ final class NsisPlugin : InstallerPlugin
             ~ "  Pop $0\n"
             ~ "  Pop $1\n";
 
-        sb.formattedWrite("Section \"Install\"\n");
+        if (hasComponents)
+        {
+            sb.formattedWrite("Section \"${PRODUCT_NAME} (required)\"\n");
+            sb.put("  SectionIn RO\n");
+        }
+        else
+        {
+            sb.formattedWrite("Section \"Install\"\n");
+        }
         sb.put("  Call IbexLogInit\n");
         sb.put("  !insertmacro IBEX_LOG \"INF\" \"Start install ${PRODUCT_NAME} ${PRODUCT_VERSION} instdir=$INSTDIR\"\n");
         sb.put(stopProcsBlock);
@@ -679,6 +696,102 @@ final class NsisPlugin : InstallerPlugin
         }
         sb.put("  !insertmacro IBEX_LOG \"INF\" \"Install complete (exit=0)\"\n");
         sb.formattedWrite("SectionEnd\n\n");
+
+        if (hasComponents)
+        {
+            foreach (c; project.components)
+            {
+                auto secId = "Sec_" ~ sanitizeNsisIdent(c.id);
+                auto title = escapeNsisLiteral(c.title.length ? c.title : c.id);
+                if (c.defaultSelected)
+                    sb.formattedWrite("Section \"%s\" %s\n", title, secId);
+                else
+                    sb.formattedWrite("Section /o \"%s\" %s\n", title, secId);
+
+                string curOutPath = "$INSTDIR";
+                foreach (f; c.files)
+                {
+                    auto absCheck = buildPath(project.rootDir, f);
+                    if (!exists(absCheck) && c.filesOptional)
+                    {
+                        sb.formattedWrite("  ; optional file not staged: %s\n", f);
+                        continue;
+                    }
+                    auto relWin = f.replace("/", `\`);
+                    if (exists(absCheck) && isDir(absCheck))
+                    {
+                        auto targetOut = `$INSTDIR\` ~ relWin;
+                        if (targetOut != curOutPath)
+                        {
+                            sb.formattedWrite("  SetOutPath \"%s\"\n", escapeNsisQuotesOnly(targetOut));
+                            curOutPath = targetOut;
+                        }
+                        sb.formattedWrite("  File /r \"..\\%s\\*.*\"\n", escapeNsisLiteral(relWin));
+                    }
+                    else
+                    {
+                        auto subDir = dirName(relWin);
+                        auto targetOut = (subDir.length && subDir != ".")
+                            ? (`$INSTDIR\` ~ subDir)
+                            : "$INSTDIR";
+                        if (targetOut != curOutPath)
+                        {
+                            sb.formattedWrite("  SetOutPath \"%s\"\n", escapeNsisQuotesOnly(targetOut));
+                            curOutPath = targetOut;
+                        }
+                        sb.formattedWrite("  File \"..\\%s\"\n", escapeNsisLiteral(relWin));
+                    }
+                }
+                if (curOutPath != "$INSTDIR")
+                    sb.put("  SetOutPath \"$INSTDIR\"\n");
+
+                foreach (h; c.postInstall)
+                {
+                    auto exeWin = escapeNsisLiteral(h.exe.replace("/", `\`));
+                    auto argsExp = expandHookArgsNsis(h.args);
+                    auto cmdLine = argsExp.length
+                        ? (`"$INSTDIR\` ~ exeWin ~ `" ` ~ argsExp)
+                        : (`"$INSTDIR\` ~ exeWin ~ `"`);
+                    sb.formattedWrite("  !insertmacro IBEX_LOG \"INF\" \"component %s post-install: %s\"\n",
+                        escapeNsisLiteral(c.id), exeWin);
+                    sb.formattedWrite("  nsExec::ExecToStack /TIMEOUT=120000 `%s`\n", cmdLine);
+                    sb.put("  Pop $0\n");
+                    sb.put("  Pop $1\n");
+                    sb.put("  ${If} $0 != 0\n");
+                    sb.formattedWrite("    !insertmacro IBEX_LOG \"WARN\" \"component %s hook exit=$0 (non-fatal): $1\"\n",
+                        escapeNsisLiteral(c.id));
+                    sb.put("  ${Else}\n");
+                    sb.formattedWrite("    !insertmacro IBEX_LOG \"INF\" \"component %s hook exit=0: $1\"\n",
+                        escapeNsisLiteral(c.id));
+                    sb.put("  ${EndIf}\n");
+                }
+                sb.formattedWrite("SectionEnd\n\n");
+            }
+
+            sb.put("Function IbexApplyComponentFlags\n");
+            foreach (c; project.components)
+            {
+                if (c.defaultSelected)
+                    continue;
+                auto secId = "Sec_" ~ sanitizeNsisIdent(c.id);
+                auto flag = c.silentFlag.length ? c.silentFlag : defaultComponentSilentFlag(c.id);
+                sb.put("  ClearErrors\n");
+                sb.formattedWrite("  ${GetOptions} $IbexCmdParams \"%s\" $R0\n", escapeNsisLiteral(flag));
+                sb.put("  ${IfNot} ${Errors}\n");
+                sb.formattedWrite("    SectionGetFlags ${%s} $R1\n", secId);
+                sb.put("    IntOp $R1 $R1 | ${SF_SELECTED}\n");
+                sb.formattedWrite("    SectionSetFlags ${%s} $R1\n", secId);
+                sb.put("  ${EndIf}\n");
+            }
+            sb.put("FunctionEnd\n\n");
+            if (!allowMachine)
+            {
+                sb.put("Function .onInit\n");
+                sb.put("  ${GetParameters} $IbexCmdParams\n");
+                sb.put("  Call IbexApplyComponentFlags\n");
+                sb.put("FunctionEnd\n\n");
+            }
+        }
 
         sb.formattedWrite("Section \"Uninstall\"\n");
         sb.put("  Call un.IbexLogInit\n");
@@ -1227,4 +1340,55 @@ unittest
     assert(!off.canFind("IbexScopePageCreate"));
     assert(!off.canFind(`ExecShell "runas"`));
     assert(!off.canFind(`WriteRegStr HKLM "${UNINSTALL_KEY}"`));
+}
+
+private string sanitizeNsisIdent(string s) pure @safe
+{
+    char[] outBuf;
+    foreach (char c; s)
+    {
+        if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_')
+            outBuf ~= c;
+        else
+            outBuf ~= '_';
+    }
+    return outBuf.length ? outBuf.idup : "opt";
+}
+
+unittest
+{
+    import std.file : rmdirRecurse, tempDir, mkdirRecurse, readText;
+    import std.uuid : randomUUID;
+
+    auto root = buildPath(tempDir, "ibex-nsis-comp-" ~ randomUUID.toString());
+    auto outDir = buildPath(root, "dist");
+    mkdirRecurse(root);
+    scope (exit)
+        if (exists(root)) rmdirRecurse(root);
+
+    InstallerProject p;
+    p.name = "agent-bus";
+    p.version_ = "0.5.1";
+    p.id = "DevCentr.AgentBus";
+    p.exe = "agent-bus.exe";
+    p.appKind = "cli";
+    p.rootDir = root;
+    p.files = ["agent-bus.exe"];
+    OptionalComponent c;
+    c.id = "grok-bot-cli";
+    c.title = "Grok Bot CLI fallback";
+    c.defaultSelected = false;
+    c.silentFlag = "/WITH_GROK_BOT_CLI";
+    c.filesOptional = true;
+    c.files = ["vendor/grok-bot-cli.tgz"];
+    p.components = [c];
+
+    auto plug = new NsisPlugin();
+    plug.emitSources(p, outDir);
+    auto t = readText(buildPath(outDir, "agent-bus.nsi"));
+    assert(t.canFind("Page components"));
+    assert(t.canFind("SectionIn RO"));
+    assert(t.canFind(`Section /o "Grok Bot CLI fallback" Sec_grok_bot_cli`));
+    assert(t.canFind("/WITH_GROK_BOT_CLI"));
+    assert(t.canFind("optional file not staged: vendor/grok-bot-cli.tgz"));
 }

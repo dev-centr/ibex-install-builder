@@ -42,6 +42,35 @@ struct HookCommand
     bool noWait;         /// Launch asynchronously without waiting for exit
 }
 
+/// Optional selectable installer component (`components { component "<id>" { ... } }`).
+struct OptionalComponent
+{
+    string id;
+    string title;
+    string description;
+    bool defaultSelected;
+    string silentFlag;       /// e.g. "/WITH_GROK_BOT_CLI"; auto-derived when empty
+    string[] files;
+    bool filesOptional;      /// skip missing files cleanly on slim builds
+    HookCommand[] postInstall;
+}
+
+/// Derive a default silent CLI flag such as `/WITH_GROK_BOT_CLI` from a component id.
+string defaultComponentSilentFlag(string id) pure @safe
+{
+    char[] outBuf;
+    foreach (char c; id.strip)
+    {
+        if (c >= 'a' && c <= 'z')
+            outBuf ~= cast(char)(c - 'a' + 'A');
+        else if ((c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9'))
+            outBuf ~= c;
+        else if (c == '-' || c == '_' || c == '.' || c == ' ')
+            outBuf ~= '_';
+    }
+    return "/WITH_" ~ (outBuf.length ? outBuf.idup : "COMPONENT");
+}
+
 /// Installer project model (serialized as installer.kdl).
 struct InstallerProject
 {
@@ -59,6 +88,7 @@ struct InstallerProject
     CliShimSpec[] shims; /// explicit CLI shims; if empty and addToPath && pathMode=="shim", derived from exe/name
     HookCommand[] postInstall; /// declarative commands run after files and shims are installed
     HookCommand[] preUninstall; /// declarative commands run before shims and files are removed
+    OptionalComponent[] components; /// optional selectable installer components
     string appKind; /// "gui", "cli", or "" (not declared); decides `start-menu-shortcut auto`
     string startMenuShortcut = "auto"; /// "auto" (shortcut only when app-kind is gui), "true", or "false"
     UpdateConfig updates; /// declarative update feeds and channel ownership (`updates { ... }`)
@@ -325,6 +355,48 @@ string toKdl(const ref InstallerProject p)
     foreach (f; p.files)
         lines ~= `        file "` ~ escapeKdlStr(f) ~ `"`;
     lines ~= `    }`;
+    if (p.components.length)
+    {
+        lines ~= `    components {`;
+        foreach (c; p.components)
+        {
+            lines ~= `        component "` ~ escapeKdlStr(c.id) ~ `" {`;
+            if (c.title.length)
+                lines ~= `            title "` ~ escapeKdlStr(c.title) ~ `"`;
+            if (c.description.length)
+                lines ~= `            description "` ~ escapeKdlStr(c.description) ~ `"`;
+            lines ~= `            default ` ~ (c.defaultSelected ? "true" : "false");
+            if (c.silentFlag.length)
+                lines ~= `            silent-flag "` ~ escapeKdlStr(c.silentFlag) ~ `"`;
+            if (c.filesOptional)
+                lines ~= `            files-optional true`;
+            if (c.files.length)
+            {
+                lines ~= `            files {`;
+                foreach (f; c.files)
+                    lines ~= `                file "` ~ escapeKdlStr(f) ~ `"`;
+                lines ~= `            }`;
+            }
+            if (c.postInstall.length)
+            {
+                lines ~= `            post-install {`;
+                foreach (h; c.postInstall)
+                {
+                    string ln = `                run "` ~ escapeKdlStr(h.exe) ~ `"`;
+                    if (h.args.length)
+                        ln ~= ` args="` ~ escapeKdlStr(h.args) ~ `"`;
+                    if (h.skipIfSilent)
+                        ln ~= ` skip-if-silent=true`;
+                    if (h.noWait)
+                        ln ~= ` no-wait=true`;
+                    lines ~= ln;
+                }
+                lines ~= `            }`;
+            }
+            lines ~= `        }`;
+        }
+        lines ~= `    }`;
+    }
     lines ~= `}`;
     lines ~= ``;
     return lines.join("\n");
@@ -369,11 +441,100 @@ InstallerProject parseKdl(string text, string rootDir)
     InstallerProject p = defaultProject(rootDir);
     p.files = [];
     string section;
+    string compSubSection;
+    bool inComponent;
+    OptionalComponent curComp;
     foreach (raw; text.splitLines)
     {
         auto line = stripInlineComment(raw.strip);
         if (!line.length || line.startsWith("//") || line.startsWith("#"))
             continue;
+        if (section == "components")
+        {
+            if (inComponent)
+            {
+                if (compSubSection.length)
+                {
+                    if (line == "}" || line == "};")
+                    {
+                        compSubSection = "";
+                        continue;
+                    }
+                    if (compSubSection == "files")
+                    {
+                        auto v = extractQuoted(line);
+                        if (v.length)
+                            curComp.files ~= v;
+                    }
+                    else if (compSubSection == "post-install" && line.startsWith("run "))
+                    {
+                        HookCommand h;
+                        h.exe = extractQuoted(line["run ".length .. $]);
+                        h.args = extractNamedAttr(line, "args");
+                        auto sis = extractNamedAttr(line, "skip-if-silent").toLower;
+                        h.skipIfSilent = (sis == "true" || sis == "1" || sis == "yes");
+                        auto nw = extractNamedAttr(line, "no-wait").toLower;
+                        h.noWait = (nw == "true" || nw == "1" || nw == "yes");
+                        if (h.exe.length)
+                            curComp.postInstall ~= h;
+                    }
+                    continue;
+                }
+                if (isSectionHeader(line, "files"))
+                {
+                    compSubSection = "files";
+                    continue;
+                }
+                if (isSectionHeader(line, "post-install"))
+                {
+                    compSubSection = "post-install";
+                    continue;
+                }
+                if (line == "}" || line == "};")
+                {
+                    p.components ~= curComp;
+                    curComp = OptionalComponent.init;
+                    inComponent = false;
+                    continue;
+                }
+                if (line.startsWith("title "))
+                    curComp.title = extractQuoted(line["title ".length .. $]);
+                else if (line.startsWith("description "))
+                    curComp.description = extractQuoted(line["description ".length .. $]);
+                else if (line.startsWith("default "))
+                {
+                    auto dval = extractQuoted(line["default ".length .. $]).toLower;
+                    curComp.defaultSelected = (dval == "true" || dval == "1" || dval == "yes");
+                }
+                else if (line.startsWith("silent-flag "))
+                    curComp.silentFlag = extractQuoted(line["silent-flag ".length .. $]);
+                else if (line.startsWith("files-optional "))
+                {
+                    auto fval = extractQuoted(line["files-optional ".length .. $]).toLower;
+                    curComp.filesOptional = (fval == "true" || fval == "1" || fval == "yes");
+                }
+                continue;
+            }
+            if (line.startsWith("component ") && line.indexOf('{') >= 0)
+            {
+                curComp = OptionalComponent.init;
+                curComp.id = extractQuoted(line["component ".length .. $]);
+                inComponent = true;
+                compSubSection = "";
+                continue;
+            }
+            if (line == "}" || line == "};")
+            {
+                section = "";
+                continue;
+            }
+            continue;
+        }
+        if (isSectionHeader(line, "components"))
+        {
+            section = "components";
+            continue;
+        }
         if (isSectionHeader(line, "extras"))
         {
             section = "extras";
@@ -896,4 +1057,50 @@ unittest
     assert(round.postInstall[1].skipIfSilent && round.postInstall[1].noWait);
     assert(round.preUninstall.length == 1);
     assert(round.preUninstall[0].args == "where-patch uninstall");
+}
+
+unittest
+{
+    auto kdl = `installer {
+  name "agent-bus"
+  version "0.5.1"
+  id "DevCentr.AgentBus"
+  exe "agent-bus.exe"
+  files {
+    file "agent-bus.exe"
+  }
+  components {
+    component "grok-bot-cli" {
+      title "Grok Bot CLI fallback"
+      description "Optional offline CLI bundle."
+      default false
+      silent-flag "/WITH_GROK_BOT_CLI"
+      files-optional true
+      files {
+        file "vendor/grok-bot-cli.tgz"
+      }
+      post-install {
+        run "agent-bus.exe" args="deps install grok-bot-cli --offline-bundle \"{instdir}\\vendor\\grok-bot-cli.tgz\""
+      }
+    }
+  }
+}`;
+    auto p = parseKdl(kdl, ".");
+    assert(p.components.length == 1);
+    assert(p.components[0].id == "grok-bot-cli");
+    assert(p.components[0].title == "Grok Bot CLI fallback");
+    assert(!p.components[0].defaultSelected);
+    assert(p.components[0].silentFlag == "/WITH_GROK_BOT_CLI");
+    assert(p.components[0].filesOptional);
+    assert(p.components[0].files == ["vendor/grok-bot-cli.tgz"]);
+    assert(p.components[0].postInstall.length == 1);
+    assert(defaultComponentSilentFlag("grok-bot-cli") == "/WITH_GROK_BOT_CLI");
+
+    auto round = parseKdl(toKdl(p), ".");
+    assert(round.components.length == 1);
+    assert(round.components[0].id == p.components[0].id);
+    assert(round.components[0].silentFlag == p.components[0].silentFlag);
+    assert(round.components[0].filesOptional);
+    assert(round.components[0].files == p.components[0].files);
+    assert(round.components[0].postInstall.length == 1);
 }
