@@ -1,5 +1,12 @@
 = Changelog
 
+== 2026-12-27 - v0.4.0 — Start Menu folders/cleanup, UAC Program Files scope, and optional components
+
+* Added optional NSIS extras: `startMenuFolder`, `legacyStartMenuNames`, and `appPathAliases` for organizing Start Menu shortcuts, removing legacy `.lnk` entries on upgrade/uninstall, and registering `App Paths` aliases.
+* Added UAC-gated Program Files install scope option for NSIS and Inno installers.
+* Added optional selectable components support for NSIS and Inno installers.
+* Upgraded `ibex-cleanup` dependency to `dui ~>0.7.0`.
+
 == 2026-12-18 - Silent installers, NSIS/shim hardening, and cross-plugin audit
 
 * **NSIS plugin (`plugins/nsis.d`):**
