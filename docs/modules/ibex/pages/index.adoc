@@ -1,11 +1,12 @@
 = Ibex
 :description: Install Builder EXtension — author installer packages and put tools on PATH.
 :navtitle: Introduction
+:page-aliases: home::tools/ibex.adoc, home::tools/easy-installer.adoc
 
-**Ibex** (*Install Builder EXtension*) is a CLI (and DevCentr / file-manager surface) for two jobs OS shells leave unfinished:
+**Ibex** (*Install Builder EXtension*, formerly Easy Installer) is a CLI (and DevCentr Explorer / toolbar / file-manager surface) for two jobs OS shells leave unfinished:
 
 * **Install in-place (add to PATH)** — put a folder on the user PATH so binaries inside it run without a full package install.
-* **Installer projects** — scaffold `installer.kdl`, pick a backend plugin, and build artifacts (portable zip, NSIS, Inno, MSI/MSIX via msi-generator, AppImage stubs).
+* **Installer projects** — scaffold `installer.kdl`, pick a backend plugin, build artifacts (portable zip, NSIS, Inno, MSI/MSIX via msi-generator, AppImage stubs), and discover/open optional designer GUIs for backends that have them.
 
 It is *not* a software catalog installer (it does not replace winget, apt, or Homebrew for installing third-party apps).
 
@@ -34,5 +35,5 @@ ibex plugins open-gui inno .
 == Related
 
 * Engine for MSI/MSIX plugins: xref:tools:msi-generator:index.adoc[MSI/MSIX Generator]
-* Portal overview: xref:home::tools/ibex.adoc[Ibex (portal)]
+* Repository: link:https://github.com/dev-centr/ibex-install-builder[dev-centr/ibex-install-builder]
 * Upstream packaging roadmap: xref:home::tools/native-installer-roadmap.adoc[Native installer builder roadmap]
