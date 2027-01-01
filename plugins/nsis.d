@@ -59,6 +59,8 @@ final class NsisPlugin : InstallerPlugin
             ExtraField("startMenuName", "string", "${PRODUCT_NAME}", "Start menu shortcut name"),
             ExtraField("startMenuFolder", "string", "", "Optional Start menu subfolder under $SMPROGRAMS (e.g. DevCentr)"),
             ExtraField("startMenuComment", "string", "", "Start menu shortcut description comment"),
+            ExtraField("startMenuKeywords", "string", "", "Semicolon-separated Start menu search keywords written to the shortcut"),
+            ExtraField("startMenuAliases", "string", "", "Comma-separated Start menu aliases as Name=exe. Each alias needs its own executable path so Windows keeps a separate Start entry"),
             ExtraField("legacyStartMenuNames", "string", "", "Comma-separated legacy Start menu shortcut names (relative to $SMPROGRAMS, without .lnk) to delete on install and uninstall"),
             ExtraField("appPathAliases", "string", "", "Comma-separated App Paths executable aliases (e.g. DevHome.exe,DevCentr.exe) registered under HKCU/HKLM App Paths"),
         ];
@@ -132,8 +134,12 @@ final class NsisPlugin : InstallerPlugin
         auto smName = extra(project, "startMenuName", "${PRODUCT_NAME}");
         auto smFolder = normalizeRelBackslash(extra(project, "startMenuFolder", ""));
         auto smComment = extra(project, "startMenuComment", "");
+        auto smKeywords = extra(project, "startMenuKeywords", "");
+        auto smAliases = parseStartMenuAliases(extra(project, "startMenuAliases", ""));
         auto legacySmNames = parseLegacyShortcutList(extra(project, "legacyStartMenuNames", ""));
         auto appPathAliases = parseCsvList(extra(project, "appPathAliases", ""));
+        if (smKeywords.length)
+            write(buildPath(outDir, "set-start-keywords.ps1"), startKeywordsScript());
         foreach (warning; startMenuShortcutWarnings(project))
         {
             stderr.writeln("warning: ", warning);
@@ -574,6 +580,38 @@ final class NsisPlugin : InstallerPlugin
             else
                 sb.formattedWrite("  CreateShortcut \"$SMPROGRAMS\\%s.lnk\" \"$INSTDIR\\%s\" \"\" \"$INSTDIR\\%s\" 0\n",
                     smLnkRel, exeWin, exeWin);
+            foreach (aliasItem; smAliases)
+            {
+                auto aliasNameEsc = escapeNsisQuotesOnly(aliasItem.name);
+                auto aliasExeEsc = escapeNsisLiteral(aliasItem.exe);
+                auto aliasLnkRel = smFolder.length ? (smFolderEsc ~ `\` ~ aliasNameEsc) : aliasNameEsc;
+                sb.formattedWrite("  Delete \"$SMPROGRAMS\\%s.lnk\"\n", aliasLnkRel);
+                if (smComment.length)
+                    sb.formattedWrite(
+                        "  CreateShortcut \"$SMPROGRAMS\\%s.lnk\" \"$INSTDIR\\%s\" \"\" \"$INSTDIR\\%s\" 0 SW_SHOWNORMAL \"\" \"%s\"\n",
+                        aliasLnkRel, aliasExeEsc, aliasExeEsc, escapeNsisLiteral(smComment));
+                else
+                    sb.formattedWrite("  CreateShortcut \"$SMPROGRAMS\\%s.lnk\" \"$INSTDIR\\%s\" \"\" \"$INSTDIR\\%s\" 0\n",
+                        aliasLnkRel, aliasExeEsc, aliasExeEsc);
+                sb.formattedWrite("  System::Call 'shell32::SHChangeNotify(i 0x00002000, i 0x0005, w \"$SMPROGRAMS\\%s.lnk\", i 0)'\n", aliasLnkRel);
+            }
+            if (smKeywords.length)
+            {
+                sb.formattedWrite("  File \"set-start-keywords.ps1\"\n");
+                sb.formattedWrite(
+                    "  nsExec::Exec /TIMEOUT=20000 `\"$R9\" -NoProfile -InputFormat None -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File \"$INSTDIR\\set-start-keywords.ps1\" -Shortcut \"$SMPROGRAMS\\%s.lnk\" -Keywords \"%s\"`\n",
+                    smLnkRel, escapeNsisLiteral(smKeywords));
+                sb.formattedWrite("  Pop $0\n");
+                foreach (aliasItem; smAliases)
+                {
+                    auto aliasNameEsc = escapeNsisQuotesOnly(aliasItem.name);
+                    auto aliasLnkRel = smFolder.length ? (smFolderEsc ~ `\` ~ aliasNameEsc) : aliasNameEsc;
+                    sb.formattedWrite(
+                        "  nsExec::Exec /TIMEOUT=20000 `\"$R9\" -NoProfile -InputFormat None -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File \"$INSTDIR\\set-start-keywords.ps1\" -Shortcut \"$SMPROGRAMS\\%s.lnk\" -Keywords \"%s\"`\n",
+                        aliasLnkRel, escapeNsisLiteral(smKeywords));
+                    sb.formattedWrite("  Pop $0\n");
+                }
+            }
             sb.formattedWrite("  System::Call 'shell32::SHChangeNotify(i 0x00002000, i 0x0005, w \"$INSTDIR\\%s\", i 0)'\n", exeWin);
             sb.formattedWrite("  System::Call 'shell32::SHChangeNotify(i 0x00002000, i 0x0005, w \"$SMPROGRAMS\\%s.lnk\", i 0)'\n", smLnkRel);
             if (smFolder.length)
@@ -864,6 +902,14 @@ final class NsisPlugin : InstallerPlugin
             if (!allowMachine)
                 sb.formattedWrite("  SetShellVarContext %s\n", isAdmin ? "all" : "current");
             sb.formattedWrite("  Delete \"$SMPROGRAMS\\%s.lnk\"\n", smLnkRel);
+            foreach (aliasItem; smAliases)
+            {
+                auto aliasNameEsc = escapeNsisQuotesOnly(aliasItem.name);
+                auto aliasLnkRel = smFolder.length ? (smFolderEsc ~ `\` ~ aliasNameEsc) : aliasNameEsc;
+                sb.formattedWrite("  Delete \"$SMPROGRAMS\\%s.lnk\"\n", aliasLnkRel);
+            }
+            if (smKeywords.length)
+                sb.formattedWrite("  Delete \"$INSTDIR\\set-start-keywords.ps1\"\n");
             if (smFolder.length)
                 sb.formattedWrite("  RMDir \"$SMPROGRAMS\\%s\"\n", smFolderEsc);
             foreach (leg; legacySmNames)
@@ -989,6 +1035,82 @@ private string[] parseCsvList(string raw) pure @safe
             res ~= t;
     }
     return res;
+}
+
+private struct StartMenuAlias
+{
+    string name;
+    string exe;
+}
+
+private StartMenuAlias[] parseStartMenuAliases(string raw) pure @safe
+{
+    StartMenuAlias[] res;
+    foreach (part; parseCsvList(raw))
+    {
+        auto eq = part.indexOf("=");
+        if (eq <= 0 || eq + 1 >= part.length)
+            continue;
+        StartMenuAlias item;
+        item.name = part[0 .. eq].strip;
+        item.exe = part[eq + 1 .. $].strip.replace("/", `\`);
+        if (item.name.length && item.exe.length)
+            res ~= item;
+    }
+    return res;
+}
+
+private string startKeywordsScript()
+{
+    return q"PS
+param(
+  [Parameter(Mandatory = $true)][string]$Shortcut,
+  [Parameter(Mandatory = $true)][string]$Keywords
+)
+$ErrorActionPreference = 'Stop'
+Add-Type -TypeDefinition @"
+using System;
+using System.Runtime.InteropServices;
+public static class IbexLnkKeywords {
+  [StructLayout(LayoutKind.Sequential, Pack=4)]
+  public struct PROPERTYKEY { public Guid fmtid; public uint pid; }
+  [ComImport, Guid("886D8EEB-8CF2-4446-8D02-CDBA1DBDCF99"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+  public interface IPropertyStore {
+    void GetCount(out uint cProps);
+    void GetAt(uint iProp, out PROPERTYKEY pkey);
+    void GetValue(ref PROPERTYKEY key, IntPtr pv);
+    void SetValue(ref PROPERTYKEY key, IntPtr pv);
+    void Commit();
+  }
+  [DllImport("shell32.dll", CharSet=CharSet.Unicode)]
+  public static extern int SHGetPropertyStoreFromParsingName(string pszPath, IntPtr pbc, uint flags, ref Guid riid, out IPropertyStore ppv);
+  [DllImport("propsys.dll", CharSet=CharSet.Unicode)]
+  public static extern int PSGetPropertyKeyFromName(string pszName, out PROPERTYKEY pkey);
+  [DllImport("propsys.dll", CharSet=CharSet.Unicode)]
+  public static extern int InitPropVariantFromStringAsVector(string psz, IntPtr ppropvar);
+  [DllImport("ole32.dll")]
+  public static extern int PropVariantClear(IntPtr pvar);
+  public static void SetKeywords(string path, string keywords) {
+    Guid iid = typeof(IPropertyStore).GUID;
+    IPropertyStore store;
+    int hr = SHGetPropertyStoreFromParsingName(path, IntPtr.Zero, 2, ref iid, out store);
+    if (hr != 0) throw new Exception("SHGetPropertyStore hr=" + hr);
+    PROPERTYKEY key;
+    hr = PSGetPropertyKeyFromName("System.Keywords", out key);
+    if (hr != 0) throw new Exception("PSGetPropertyKeyFromName hr=" + hr);
+    IntPtr pv = Marshal.AllocCoTaskMem(32);
+    for (int i = 0; i < 32; i++) Marshal.WriteByte(pv, i, 0);
+    hr = InitPropVariantFromStringAsVector(keywords, pv);
+    if (hr != 0) throw new Exception("InitPropVariant hr=" + hr);
+    store.SetValue(ref key, pv);
+    store.Commit();
+    PropVariantClear(pv);
+    Marshal.FreeCoTaskMem(pv);
+  }
+}
+"@
+[IbexLnkKeywords]::SetKeywords($Shortcut, $Keywords)
+PS";
 }
 
 private string[] parseLegacyShortcutList(string raw) pure @safe
@@ -1296,6 +1418,8 @@ unittest
     p.extras["startMenuComment"] = "DevCentr — Development Orchestration Suite";
     p.extras["legacyStartMenuNames"] = `DevCentr Vibrato, DevCentr\DevCentr.lnk`;
     p.extras["appPathAliases"] = "DevHome.exe, DevCentr.exe";
+    p.extras["startMenuKeywords"] = "orchestrate;dev home";
+    p.extras["startMenuAliases"] = "DevHome Orchestrate=DevHomeAlias.exe";
 
     auto plug = new NsisPlugin();
     auto outDir = buildPath(tmp, "dist");
@@ -1305,6 +1429,13 @@ unittest
     // Subfolder creation, shortcut creation, and uninstall cleanup
     assert(t.canFind(`CreateDirectory "$SMPROGRAMS\DevCentr"`));
     assert(t.canFind(`CreateShortcut "$SMPROGRAMS\DevCentr\DevHome.lnk" "$INSTDIR\DevHome.exe"`));
+    assert(t.canFind(`CreateShortcut "$SMPROGRAMS\DevCentr\DevHome Orchestrate.lnk" "$INSTDIR\DevHomeAlias.exe"`));
+    assert(t.canFind(`set-start-keywords.ps1`));
+    assert(t.count(`Delete "$SMPROGRAMS\DevCentr\DevHome Orchestrate.lnk"`) == 2);
+    assert(exists(buildPath(outDir, "set-start-keywords.ps1")));
+    auto kwText = readText(buildPath(outDir, "set-start-keywords.ps1"));
+    assert(kwText.canFind(`Guid("886D8EEB-8CF2-4446-8D02-CDBA1DBDCF99")`));
+    assert(!kwText.canFind(`Guid(""`));
     assert(t.count(`Delete "$SMPROGRAMS\DevCentr\DevHome.lnk"`) == 2);
     assert(t.canFind(`SHChangeNotify(i 0x00001000, i 0x0005, w "$SMPROGRAMS\DevCentr", i 0)`));
     assert(t.canFind(`RMDir "$SMPROGRAMS\DevCentr"`));
