@@ -1,5 +1,11 @@
 = Changelog
 
+== 2026-12-31
+
+=== Depend on dui 0.8.15 and dew 0.1.31
+
+* Bumped the DUB pins to `dui` `~>0.8.15` and `dew` `~>0.1.31`.
+
 == 2026-12-27 - v0.4.0 — Start Menu folders/cleanup, UAC Program Files scope, and optional components
 
 * Added optional NSIS extras: `startMenuFolder`, `legacyStartMenuNames`, and `appPathAliases` for organizing Start Menu shortcuts, removing legacy `.lnk` entries on upgrade/uninstall, and registering `App Paths` aliases.
