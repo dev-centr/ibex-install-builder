@@ -17,7 +17,15 @@
 			"name": "application",
 			"targetType": "executable",
 			"mainSourceFile": "source/app.d",
-			"excludedSourceFiles": ["source/osh_shim.d"]
+			"excludedSourceFiles": ["source/osh_shim.d"],
+			"dependencies": {
+				"dui": {
+					"repository": "git+https://github.com/dlang-supplemental/dui.git",
+					"version": "f27861ceea44836e4c2754a7b7c6c1a09f53482c"
+				},
+				"tgc": "~>0.2.0"
+			},
+			"versions": ["Tgc_default"]
 		},
 		{
 			"name": "library",

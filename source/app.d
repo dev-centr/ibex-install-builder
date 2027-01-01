@@ -20,8 +20,18 @@ import easyinstaller.plugins.inno;
 import easyinstaller.plugins.msi_msix;
 import easyinstaller.plugins.appimage;
 import easyinstaller.plugins.install_coordinator;
+import dui.cli_launch : CliLaunchSpec;
+import dui.window.cli_launch_window : runCliWithLaunchWindow;
+import tgc.gcobj;
 
 int main(string[] args)
+{
+    CliLaunchSpec spec;
+    spec.toolName = "Ibex";
+    return runCliWithLaunchWindow(spec, () => runIbexCli(args));
+}
+
+int runIbexCli(string[] args)
 {
     if (args.length < 2)
         return usage();

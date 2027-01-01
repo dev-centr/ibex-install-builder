@@ -1,5 +1,16 @@
 = Changelog
 
+== 2027-01-01
+
+=== Start menu search aliases
+
+* NSIS installers can write Start shortcut keywords and extra Start aliases that point at a distinct executable, so Windows keeps a separate searchable Start entry.
+
+=== File-manager launch notice
+
+* Starting `ibex` from a file manager shows a notice window with the command output.
+* `ibex-cleanup --self-test` uses the same notice when it is started from a file manager.
+
 == 2026-12-31
 
 === Depend on dui 0.8.15 and dew 0.1.31

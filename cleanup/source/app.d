@@ -16,6 +16,8 @@ import dui;
 import dui.display.text : Label;
 import dui.theme : ButtonVariant, LabelStyle;
 import dui.window.coupled_companion;
+import dui.cli_launch : CliLaunchSpec;
+import dui.window.cli_launch_window : cliLaunchNoticeFlag, runCliWithLaunchWindow;
 import std.algorithm : canFind;
 import std.conv : to;
 import std.file : exists, rmdirRecurse;
@@ -128,6 +130,17 @@ int runSelfTest(const ref CleanupOptions opt) @trusted
 }
 
 int main(string[] args)
+{
+    CliLaunchSpec spec;
+    spec.toolName = "Ibex Cleanup";
+    if (args.length > 1 && args[1] == cliLaunchNoticeFlag)
+        return runCliWithLaunchWindow(spec, () => 0);
+    if (args.canFind("--self-test"))
+        return runCliWithLaunchWindow(spec, () => runCleanupCli(args));
+    return runCleanupCli(args);
+}
+
+int runCleanupCli(string[] args)
 {
     auto opt = parseArgs(args);
     if (opt.selfTest)

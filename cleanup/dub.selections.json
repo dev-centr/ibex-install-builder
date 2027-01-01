@@ -3,8 +3,8 @@
 	"versions": {
 		"bindbc-loader": "1.1.5",
 		"bindbc-wgpu": "0.27.0",
-		"dew": "0.1.25",
-		"dui": "0.7.1",
+		"dew": "0.1.31",
+		"dui": {"version":"f27861ceea44836e4c2754a7b7c6c1a09f53482c","repository":"git+https://github.com/dlang-supplemental/dui.git"},
 		"protorpc": "0.1.1",
 		"tgc": "0.2.1",
 		"vello-d": "0.1.8"

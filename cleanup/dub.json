@@ -9,7 +9,10 @@
 	"importPaths": ["source"],
 	"dependencies": {
 		"dew": "~>0.1.31",
-		"dui": "~>0.8.15",
+		"dui": {
+			"repository": "git+https://github.com/dlang-supplemental/dui.git",
+			"version": "f27861ceea44836e4c2754a7b7c6c1a09f53482c"
+		},
 		"tgc": "~>0.2.0"
 	},
 	"configurations": [
